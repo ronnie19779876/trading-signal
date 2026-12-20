@@ -10,6 +10,7 @@ export type EvaluationStatus =
   | 'SKIPPED_INSUFFICIENT_BARS'
   | 'SKIPPED_STALE_DATA'
   | 'SKIPPED_DATA_GAP'
+  | 'SKIPPED_REHAB_NOT_READY'
   | 'SKIPPED_CORPORATE_ACTION'
 export type Outcome = 'SIGNAL' | 'NO_SIGNAL' | 'SUPPRESSED_EDGE' | 'SUPPRESSED_COOLDOWN' | 'BLOCKED_BY_AI'
 export type Role = 'POOL' | 'HOLDING' | 'UNIVERSE'
@@ -59,6 +60,8 @@ export interface SentinelEvaluation {
 }
 
 export interface Judgement {
+  rehabReady: boolean
+  rehabFetchedAt: string | null
   symbol: string
   evaluation: SentinelEvaluation
   droppedNonTradingDays: string[]
@@ -91,6 +94,7 @@ export interface EvaluationRow {
   detail: { evaluation: SentinelEvaluation; droppedNonTradingDays: string[]; missingTradingDays: string[] } | null
   jobRunId: number | null
   evaluatedAt: string
+  rehabFetchedAt: string | null
 }
 
 export interface EntrySignal {
@@ -245,7 +249,9 @@ const opt = (o: Record<string, string | number | boolean | null | undefined>) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== ''))
 
 export const signalsApi = {
-  audit: async (date?: string) => (await http.get<AuditReport>('/api/signals/audit', { params: opt({ date }), timeout: 30_000 })).data,
+  audit: async (date?: string) => (await http.get<AuditReport & {
+    summary: { inScope?: number; outsideScope?: number; evaluations?: number; targets?: number }
+  }>('/api/signals/audit', { params: opt({ date }), timeout: 30_000 })).data,
   evaluations: async (p: { date?: string; outcome?: string; gate?: string; scope?: 'pool' | 'all' }) =>
     (await http.get<EvaluationRow[]>('/api/signals/evaluations', { params: opt(p) })).data,
   /** Evaluation history of one instrument (newest first); the dashboard uses it to find the latest day with an evaluation */

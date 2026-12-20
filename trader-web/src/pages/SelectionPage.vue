@@ -6,7 +6,7 @@ import { selectionApi, simApi, type ScoreView, type SimOverview } from '../api/s
 import type { AuditReport } from '../api/account'
 import { getUniverse } from '../api/marketdata'
 import { auditCheckLabel } from '../lib/audit'
-import { errMsg, money } from '../lib/format'
+import { errMsg, fmtEt, money } from '../lib/format'
 import RankingTab from '../components/selection/RankingTab.vue'
 import ChangesTab from '../components/selection/ChangesTab.vue'
 import SectorsTab from '../components/selection/SectorsTab.vue'
@@ -67,14 +67,14 @@ async function simAdd(symbol: string) {
     const legText = s.leg === 'CAP' ? `公式止损 ${s.formulaStop.toFixed(4)} 距离超过 10%，封顶` : s.leg === 'ZONE' ? '支撑区底 − 0.5×ATR' : '收盘 − 2×ATR'
     await ElMessageBox.confirm(
       `${p.symbol}（${p.scoreDate} 第 ${p.rank} 名）加入模拟池：\n` +
-        `· 入场：${p.plannedEntryDate} 起的第一个开盘价（开盘已不高于止损则取消）\n` +
+        `· 复权刷新（美东）${fmtEt(p.rehabFetchedAt)}\n· 入场：${p.plannedEntryDate} 起的第一个开盘价（开盘已不高于止损则取消）\n` +
         `· 止损 ${s.stop.toFixed(4)}（${legText}；评分日收盘 ${s.close}，ATR ${s.atr.toFixed(4)}）\n` +
         `· 止盈目标：${s.resistance !== null ? `压力区底 ${s.resistance}（开盘已越过则改用 +2R）` : '没有上方压力区，用入场 + 2R'}，到价只提示\n` +
         `· 仓位：等权，按评分日收盘估约 ${p.estimatedShares} 股（${money(p.estimatedNotional)}）；真实股数按入场那天的开盘价与可用现金定`,
       '模拟交易',
       { confirmButtonText: '加入', cancelButtonText: '取消', type: 'info', customStyle: { whiteSpace: 'pre-line', maxWidth: '560px' } },
     )
-    await simApi.add(symbol)
+    await simApi.add(symbol, p.setupFingerprint)
     ElMessage.success(`${symbol} 已加入模拟池，${p.plannedEntryDate} 起第一个开盘入场（收盘后的作业里落账）`)
     await loadSim()
     simTab.value?.load()

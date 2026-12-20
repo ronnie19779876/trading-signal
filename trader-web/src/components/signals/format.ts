@@ -23,7 +23,7 @@ export const OUTCOME_LABEL: Record<Outcome | 'PENDING_AI', string> = {
 export const OUTCOME_FILTERS: Outcome[] = ['SIGNAL', 'NO_SIGNAL', 'SUPPRESSED_EDGE', 'SUPPRESSED_COOLDOWN', 'BLOCKED_BY_AI']
 export const STATUS_LABEL: Record<EvaluationStatus, string> = {
   EVALUATED: '已判定', SKIPPED_INSUFFICIENT_BARS: 'K 线不足', SKIPPED_STALE_DATA: '数据过期', SKIPPED_DATA_GAP: '缺交易日',
-  SKIPPED_CORPORATE_ACTION: '公司行动口径',
+  SKIPPED_REHAB_NOT_READY: '复权数据未就绪', SKIPPED_CORPORATE_ACTION: '公司行动口径',
 }
 export const ROLE_LABEL: Record<Role, string> = { POOL: '池', HOLDING: '持仓', UNIVERSE: '池外' }
 export const SIGNAL_STATUS_LABEL: Record<SignalStatus, string> = {

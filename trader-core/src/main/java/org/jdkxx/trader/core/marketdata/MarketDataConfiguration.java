@@ -7,7 +7,10 @@ import org.jdkxx.trader.core.marketdata.audit.BarAuditService;
 import org.jdkxx.trader.core.marketdata.bars.BarQueryService;
 import org.jdkxx.trader.core.marketdata.bars.CalendarBackfillService;
 import org.jdkxx.trader.core.marketdata.bars.DailyIncrementService;
+import org.jdkxx.trader.core.marketdata.bars.DailyRehabService;
 import org.jdkxx.trader.core.marketdata.bars.DeepBackfillService;
+import org.jdkxx.trader.core.marketdata.bars.PaperBarRepair;
+import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.core.marketdata.bars.RotationRefresher;
 import org.jdkxx.trader.core.marketdata.bars.SettledCutoff;
 import org.jdkxx.trader.core.marketdata.fundamentals.FinancialsRefreshService;
@@ -41,6 +44,8 @@ import org.jdkxx.trader.storage.marketdata.PoolRepository;
 import org.jdkxx.trader.storage.marketdata.RehabFactorRepository;
 import org.jdkxx.trader.storage.marketdata.TradingDayRepository;
 import org.jdkxx.trader.storage.marketdata.ValuationRepository;
+import org.jdkxx.trader.storage.selection.SelectionSimRepository;
+import org.jdkxx.trader.storage.signal.SignalTrackRepository;
 import org.jdkxx.trader.storage.valuation.SotpModelRepository;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -131,6 +136,17 @@ public class MarketDataConfiguration {
   }
 
   @Bean
+  public PaperTradeScope paperTradeScope(
+      SignalTrackRepository tracks, SelectionSimRepository sim, InstrumentRepository instruments) {
+    return new PaperTradeScope(tracks, sim, instruments);
+  }
+
+  @Bean
+  public RehabReadiness rehabReadiness(BarSyncStateRepository states, MarketDataProperties props) {
+    return new RehabReadiness(states, ZoneId.of(props.zone()));
+  }
+
+  @Bean
   public DeepBackfillService deepBackfillService(
       MarketDataProperties props,
       MarketDataGateway gateway,
@@ -138,8 +154,9 @@ public class MarketDataConfiguration {
       RehabFactorRepository rehabs,
       BarSyncStateRepository states,
       UniverseScope scope,
-      SettledCutoff cutoff) {
-    return new DeepBackfillService(props, gateway, bars, rehabs, states, scope, cutoff);
+      SettledCutoff cutoff,
+      PaperTradeScope paper) {
+    return new DeepBackfillService(props, gateway, bars, rehabs, states, scope, cutoff, paper);
   }
 
   @Bean
@@ -150,9 +167,10 @@ public class MarketDataConfiguration {
       DailyBarRepository bars,
       UniverseScope scope,
       RotationRefresher rotation,
-      DeepBackfillService deep) {
+      DeepBackfillService deep,
+      PaperTradeScope paper) {
     return new DailyIncrementService(
-        props, gateway, days, bars, scope, rotation, deep, Clock.systemUTC());
+        props, gateway, days, bars, scope, rotation, deep, Clock.systemUTC(), paper);
   }
 
   @Bean
@@ -182,8 +200,10 @@ public class MarketDataConfiguration {
       TradingDayRepository days,
       BarSyncStateRepository states,
       JobRunRepository jobs,
-      MarketDataGateway gateway) {
-    return new BarAuditService(props, scope, bars, days, states, jobs, gateway, Clock.systemUTC());
+      MarketDataGateway gateway,
+      PaperBarRepair repair) {
+    return new BarAuditService(props, scope, bars, days, states, jobs, gateway, Clock.systemUTC())
+        .withPaperRepair(repair);
   }
 
   // ------------------------------------------------------------------ Fundamentals (step 3)
@@ -297,8 +317,9 @@ public class MarketDataConfiguration {
       UniverseScope scope,
       DailyBarRepository bars,
       ValuationRepository valuations,
-      TradingDayRepository days) {
-    return new CatchUpService(props, scope, bars, valuations, days, Clock.systemUTC());
+      TradingDayRepository days,
+      PaperBarRepair repair) {
+    return new CatchUpService(props, scope, bars, valuations, days, Clock.systemUTC(), repair);
   }
 
   @Bean
@@ -370,5 +391,44 @@ public class MarketDataConfiguration {
   public QuoteStreamService quoteStreamService(
       MarketDataProperties props, QuoteCache cache, QuoteSubscriptionService subscriptions) {
     return new QuoteStreamService(cache, subscriptions::status, props.realtime().streamInterval());
+  }
+
+  @Bean
+  public DailyRehabService dailyRehabService(
+      UniverseScope scope,
+      PaperTradeScope paper,
+      MarketDataGateway gateway,
+      RehabFactorRepository factors,
+      SettledCutoff cutoff) {
+    return new DailyRehabService(scope, paper, gateway, factors, cutoff, Clock.systemUTC());
+  }
+
+  @Bean
+  @org.springframework.boot.autoconfigure.condition.ConditionalOnExpression(
+      "${trader.marketdata.schedule-enabled:false} and"
+          + " ${trader.marketdata.refresh.daily-rehab:true}")
+  public RehabScheduler rehabScheduler(
+      DailyRehabService service,
+      TradingDayRepository days,
+      JobService jobs,
+      JobRunRepository runs,
+      MarketDataProperties props) {
+    return new RehabScheduler(
+        service,
+        days,
+        jobs,
+        new org.jdkxx.trader.core.marketdata.jobs.ScheduledSubmitter(runs, "rehab-retry"),
+        Clock.system(ZoneId.of(props.zone())));
+  }
+
+  @Bean
+  public PaperBarRepair paperBarRepair(
+      PaperTradeScope paper,
+      UniverseScope scope,
+      RehabReadiness readiness,
+      TradingDayRepository days,
+      RotationRefresher rotation,
+      MarketDataProperties props) {
+    return new PaperBarRepair(paper, scope, readiness, days, rotation, props, Clock.systemUTC());
   }
 }

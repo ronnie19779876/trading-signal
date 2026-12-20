@@ -65,7 +65,9 @@ public record SimTradeRow(
     BigDecimal shadowLastClose,
     String cancelReason,
     LocalDate updatedThrough,
-    Instant updatedAt) {
+    Instant updatedAt,
+    Instant setupRehabFetchedAt,
+    String setupFingerprint) {
 
   public boolean active() {
     return "PENDING_ENTRY".equals(status) || "OPEN".equals(status);
@@ -87,7 +89,9 @@ public record SimTradeRow(
       BigDecimal stop,
       String stopLeg,
       BigDecimal resistance,
-      LocalDate plannedEntryDate) {
+      LocalDate plannedEntryDate,
+      Instant fetched,
+      String fingerprint) {
     return new SimTradeRow(
         0,
         rulesVersion,
@@ -144,6 +148,8 @@ public record SimTradeRow(
         null,
         null,
         null,
-        null);
+        null,
+        fetched,
+        fingerprint);
   }
 }

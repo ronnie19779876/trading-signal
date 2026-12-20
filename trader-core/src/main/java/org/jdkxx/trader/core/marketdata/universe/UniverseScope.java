@@ -195,4 +195,8 @@ public class UniverseScope {
   private static boolean isUsable(InstrumentRow r) {
     return "RESOLVED".equals(r.resolveStatus()) && !r.delisted();
   }
+
+  public List<String> approximatedOn(java.time.LocalDate date) {
+    return constituents.approximatedOn(date);
+  }
 }

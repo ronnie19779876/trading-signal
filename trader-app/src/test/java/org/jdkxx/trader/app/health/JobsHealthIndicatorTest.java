@@ -183,4 +183,13 @@ class JobsHealthIndicatorTest {
     assertThat(h.getStatus()).isEqualTo(GatewaysHealthIndicator.DEGRADED);
     assertThat(h.getDetails()).containsKey("error");
   }
+
+  @Test
+  void unresolvedRehabDegradesThenRecovers() {
+    var repo = repo(List.of(), true);
+    when(repo.rehabSkips(any())).thenReturn(2L, 0L);
+    var health = indicator(repo).clock(Clock.fixed(NOW.plusSeconds(3600), ZoneOffset.UTC));
+    assertThat(health.health().getStatus().getCode()).isEqualTo("DEGRADED");
+    assertThat(health.health().getStatus().getCode()).isEqualTo("UP");
+  }
 }

@@ -54,14 +54,15 @@ public class SelectionSimRepository {
 
   private static final String COLUMNS =
       """
-            rules_version, instrument_id, model_version, score_date, score_rank, rating, composite, requested_at,
-            setup_close, setup_atr, formula_stop, stop, stop_leg, resistance, planned_entry_date,
-            status, entry_date, entry_price, shares, plus_one_r, target, target_source, touched_plus_one_r, target_hit_date,
-            active_stop, chandelier_active, close_requested_at, planned_exit_date, close_kind, close_note,
-            exit_date, exit_price, exit_reason, pnl, return_pct, r_multiple, mfe_r, mae_r, bars_held, last_close, last_close_date,
-            unrealized_pnl, spy_return, excess_return,
-            shadow_status, shadow_exit_date, shadow_exit_price, shadow_exit_reason, shadow_pnl, shadow_return, shadow_last_close,
-            cancel_reason, updated_through""";
+      rules_version, instrument_id, model_version, score_date, score_rank, rating, composite, requested_at,
+      setup_close, setup_atr, formula_stop, stop, stop_leg, resistance, planned_entry_date,
+      status, entry_date, entry_price, shares, plus_one_r, target, target_source, touched_plus_one_r, target_hit_date,
+      active_stop, chandelier_active, close_requested_at, planned_exit_date, close_kind, close_note,
+      exit_date, exit_price, exit_reason, pnl, return_pct, r_multiple, mfe_r, mae_r, bars_held, last_close, last_close_date,
+      unrealized_pnl, spy_return, excess_return,
+      shadow_status, shadow_exit_date, shadow_exit_price, shadow_exit_reason, shadow_pnl, shadow_return, shadow_last_close,
+      cancel_reason, updated_through, setup_rehab_fetched_at, setup_fingerprint\
+      """;
 
   private static final RowMapper<SimTradeRow> TRADE =
       (rs, n) ->
@@ -121,7 +122,9 @@ public class SelectionSimRepository {
               rs.getBigDecimal("shadow_last_close"),
               rs.getString("cancel_reason"),
               date(rs, "updated_through"),
-              instant(rs, "updated_at"));
+              instant(rs, "updated_at"),
+              instant(rs, "setup_rehab_fetched_at"),
+              rs.getString("setup_fingerprint"));
 
   private static final String SELECT =
       "SELECT t.*, i.symbol FROM selection_sim_trade t JOIN instrument i ON i.id = t.instrument_id";
@@ -192,7 +195,8 @@ public class SelectionSimRepository {
   public List<SimTradeRow> filled() {
     return jdbc.query(
         SELECT
-            + " WHERE t.entry_date IS NOT NULL AND t.shares IS NOT NULL ORDER BY t.entry_date, t.requested_at, t.id",
+            + " WHERE t.entry_date IS NOT NULL AND t.shares IS NOT NULL ORDER BY t.entry_date,"
+            + " t.requested_at, t.id",
         TRADE);
   }
 
@@ -204,8 +208,8 @@ public class SelectionSimRepository {
   public List<SimTradeRow> unfinished() {
     return jdbc.query(
         SELECT
-            + " WHERE t.status IN ('PENDING_ENTRY', 'OPEN') OR (t.status = 'CLOSED' AND t.shadow_status = 'OPEN')"
-            + " ORDER BY t.planned_entry_date, t.requested_at, t.id",
+            + " WHERE t.status IN ('PENDING_ENTRY', 'OPEN') OR (t.status = 'CLOSED' AND"
+            + " t.shadow_status = 'OPEN') ORDER BY t.planned_entry_date, t.requested_at, t.id",
         TRADE);
   }
 
@@ -242,8 +246,9 @@ public class SelectionSimRepository {
   public List<Event> events(Long tradeId, int limit) {
     String sql =
         """
-                SELECT e.id, e.trade_id, i.symbol, e.at, e.kind, e.detail FROM selection_sim_event e
-                LEFT JOIN selection_sim_trade t ON t.id = e.trade_id LEFT JOIN instrument i ON i.id = t.instrument_id""";
+        SELECT e.id, e.trade_id, i.symbol, e.at, e.kind, e.detail FROM selection_sim_event e
+        LEFT JOIN selection_sim_trade t ON t.id = e.trade_id LEFT JOIN instrument i ON i.id = t.instrument_id\
+        """;
     RowMapper<Event> m =
         (rs, n) ->
             new Event(
@@ -262,9 +267,10 @@ public class SelectionSimRepository {
   public void upsertEquity(List<EquityRow> rows) {
     jdbc.batchUpdate(
         """
-                INSERT INTO selection_sim_equity (trade_date, cash, positions_value, equity, open_positions) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT (trade_date) DO UPDATE SET cash = EXCLUDED.cash, positions_value = EXCLUDED.positions_value,
-                    equity = EXCLUDED.equity, open_positions = EXCLUDED.open_positions, computed_at = now()""",
+        INSERT INTO selection_sim_equity (trade_date, cash, positions_value, equity, open_positions) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (trade_date) DO UPDATE SET cash = EXCLUDED.cash, positions_value = EXCLUDED.positions_value,
+            equity = EXCLUDED.equity, open_positions = EXCLUDED.open_positions, computed_at = now()\
+        """,
         rows.stream()
             .map(
                 r ->
@@ -296,11 +302,12 @@ public class SelectionSimRepository {
   public void saveWeekly(WeeklyRow w) {
     jdbc.update(
         """
-                INSERT INTO selection_sim_weekly (week_end, week_start, rules_version, equity_end, week_return, spy_week_return, closed_trades, report)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
-                ON CONFLICT (week_end) DO UPDATE SET week_start = EXCLUDED.week_start, rules_version = EXCLUDED.rules_version,
-                    equity_end = EXCLUDED.equity_end, week_return = EXCLUDED.week_return, spy_week_return = EXCLUDED.spy_week_return,
-                    closed_trades = EXCLUDED.closed_trades, report = EXCLUDED.report, generated_at = now()""",
+        INSERT INTO selection_sim_weekly (week_end, week_start, rules_version, equity_end, week_return, spy_week_return, closed_trades, report)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+        ON CONFLICT (week_end) DO UPDATE SET week_start = EXCLUDED.week_start, rules_version = EXCLUDED.rules_version,
+            equity_end = EXCLUDED.equity_end, week_return = EXCLUDED.week_return, spy_week_return = EXCLUDED.spy_week_return,
+            closed_trades = EXCLUDED.closed_trades, report = EXCLUDED.report, generated_at = now()\
+        """,
         Date.valueOf(w.weekEnd()),
         Date.valueOf(w.weekStart()),
         w.rulesVersion(),
@@ -392,7 +399,9 @@ public class SelectionSimRepository {
       t.shadowReturn(),
       t.shadowLastClose(),
       t.cancelReason(),
-      d(t.updatedThrough())
+      d(t.updatedThrough()),
+      t.setupRehabFetchedAt() == null ? null : java.sql.Timestamp.from(t.setupRehabFetchedAt()),
+      t.setupFingerprint()
     };
   }
 
@@ -412,5 +421,78 @@ public class SelectionSimRepository {
   private static Instant instant(ResultSet rs, String col) throws SQLException {
     Timestamp x = rs.getTimestamp(col);
     return x == null ? null : x.toInstant();
+  }
+
+  public List<Long> activeInstrumentIds() {
+    return jdbc.queryForList(
+        """
+        SELECT DISTINCT instrument_id FROM selection_sim_trade
+        WHERE status IN ('PENDING_ENTRY','OPEN') OR (status='CLOSED' AND shadow_status='OPEN')
+        """,
+        Long.class);
+  }
+
+  public record PendingEvent(long tradeId, String kind, String detail) {}
+
+  /** Stage the whole account before committing any fills, cash-dependent entries or events. */
+  public static class Settlement {
+    private final List<SimTradeRow> trades = new java.util.ArrayList<>();
+    private final List<PendingEvent> events = new java.util.ArrayList<>();
+
+    public void update(SimTradeRow row) {
+      trades.add(row);
+    }
+
+    public void event(long id, String kind, String detail) {
+      events.add(new PendingEvent(id, kind, detail));
+    }
+  }
+
+  @org.springframework.transaction.annotation.Transactional
+  public void settle(Settlement batch, List<EquityRow> equity) {
+    batch.trades.forEach(this::update);
+    batch.events.forEach(e -> event(e.tradeId(), e.kind(), e.detail()));
+    if (!equity.isEmpty()) upsertEquity(equity);
+  }
+
+  /** A closed actual trade must never be reopened or repriced by shadow catch-up. */
+  public void updateShadow(SimTradeRow t) {
+    int changed =
+        jdbc.update(
+            """
+            UPDATE selection_sim_trade SET shadow_status=?, shadow_exit_date=?, shadow_exit_price=?,
+                shadow_exit_reason=?, shadow_pnl=?, shadow_return=?, shadow_last_close=?,
+                updated_through=?, updated_at=now()
+            WHERE id=? AND status='CLOSED' AND shadow_status='OPEN' AND (updated_through IS NULL OR updated_through<?)
+            """,
+            t.shadowStatus(),
+            t.shadowExitDate(),
+            t.shadowExitPrice(),
+            t.shadowExitReason(),
+            t.shadowPnl(),
+            t.shadowReturn(),
+            t.shadowLastClose(),
+            t.updatedThrough(),
+            t.id(),
+            d(t.updatedThrough()));
+    if (changed != 1) throw new IllegalStateException("影子交易已变化或结算日期未推进");
+  }
+
+  /** The account lock is held by the caller until this snapshot commits. */
+  @org.springframework.transaction.annotation.Transactional(
+      isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+  public <T> T setupSnapshot(java.util.function.Supplier<T> work) {
+    return work.get();
+  }
+
+  public void lockSetup(long id) {
+    jdbc.queryForList(
+        "SELECT instrument_id FROM bar_sync_state WHERE instrument_id=? FOR SHARE", Long.class, id);
+  }
+
+  public Instant evidenceBoundary() {
+    return jdbc.queryForObject(
+            "SELECT effective_at FROM rehab_evidence_boundary", java.sql.Timestamp.class)
+        .toInstant();
   }
 }

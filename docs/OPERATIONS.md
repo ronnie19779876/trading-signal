@@ -289,8 +289,8 @@ GitHub 客户端默认只推提交，漏推会导致事后无法 checkout 到发
   `MarketDataProperties` 的 `@DefaultValue` 上、没进 jar 内 `application.yml`，本地怎么跑都正常，一上生产启动直接失败。
   `ScheduledPlaceholdersTest` 现在会守住这条，但改调度相关配置时仍要留意这个开发/生产差异。
 - **切换避开定时任务整点**：停旧实例到新实例就绪之间约 5 秒，落在这个空档里的 cron **直接丢失、重启后也不补触发**
-  （Spring `@Scheduled` 不追补）。按美东时间，工作日的 17:30 增量、17:40 估值、18:00 账户快照、18:10 信号评估、21:00 行情补偿、
-  22:00 信号补偿，以及周六 06:30 成分股同步、07:00 财报刷新（以 jar 内 `application.yml` 的 `*-cron` 为准），前后各留 2 分钟不切换。
+  （Spring `@Scheduled` 不追补）。按美东时间，工作日的 16:45 和 17:10 池外复权、17:30 增量、17:40 估值、18:00 账户快照、18:10 信号评估、21:00 行情补偿、
+  22:00 信号补偿、22:30 选股补偿，以及周六 06:30 成分股同步、07:00 财报刷新（以 jar 内 `application.yml` 的 `*-cron` 为准），前后各留 2 分钟不切换。
   撞上了就在部署后按该任务的条件手工核对，必要时手工补跑。2026-09-18 美东 22:00 部署 3.0.5 就吞掉了当晚的信号补偿检查
   （日志与 `GET /api/jobs` 都没有记录；补偿"齐了"时本来就只写日志、不写作业行）。当晚评估齐全、没有过期跳过，所以没有实际损失。
 - 起不来先看 `logs/console.log` 的第一条 `Application run failed`，配置类问题在那里说得很清楚。
@@ -424,7 +424,11 @@ shanghai_port=<SSH 端口>
 
 ## 4d. 入场信号与模型第二意见（第 4 期）
 
-- 评估：每个交易日美东 18:10 `SIGNAL_EVALUATION`（全量成分股 ∪ 池与持仓，去掉基准），22:00 缺评估或有过期跳过但现已补齐的就补跑。
+- 评估：每个交易日美东 18:10 `SIGNAL_EVALUATION`（全量成分股 ∪ 池与持仓，去掉基准），22:00 缺评估或有过期跳过但现已补齐的就补跑。仅信号账本落后时运行 `SIGNAL_LEDGER`，不调用 AI。评估与审计均使用判定日指数名单，`outsideScope`、`approximateScope` 只提示。
+- 池外复权（3.5.3）。交易日美东 16:45 和 17:10 查看 `REHAB_DAILY` 两轮作业的限频、超时、重试和耗时。分别在 17:00、17:25 截止。未完成时查 `evaluationRehabReady`、`evaluationRehabCoverage` 和 `rehabRefreshAnomaly`。22:00 定向补偿后仍有跳过时核对网关及公司行动，勿跨日自动订正。关闭 `trader.marketdata.refresh.daily-rehab` 会恢复增量到期轮转，评估仍要求当日就绪，可能出现大量跳过。
+- 晚间补偿（3.5.3）。美东 21:00 分别核对 `BAR_REPAIR` 与估值，纸面日线见 `paperBars`。超出 1000 根的缺口、历史未落定行或日历异常需单独复核。行情、信号与选股分别以美东 21:50、22:25、23:20 为截止时间。作业开始时复查需求，预留响应与清理时间，已在途请求可能延后结束。检查 PARTIAL、SKIPPED 和实际覆盖，勿只看补偿检查本身的状态。
+- 建仓证据（3.5.3）。前端和 Postman 需同步更新。加入模拟池前先预览，409 时检查评分日和复权，再重新预览。V21 前无证据的历史保持原样，生效后检查 `simSetupEvidence` 和 `evaluationRehabCoverage`。末轮复权部分失败查看健康详情 `rehabCoverage`，美东 18:10 后当日仍有未就绪评估会降级。
+- 纸面结算（3.5.3）。检查 `trackRehabReady`、`simRehabReady` 的标的、最后刷新时间或缺线日期。未就绪时信号逐标的等待，模拟账户保留上一结算日，独立影子只提示。22:00 信号、22:30 选股补偿会重试缺失复权，已有评分时只补算模拟交易。仍异常时核对日历、退市状态、停牌、原始日线与公司行动。确认恢复后再核对 `ledgerCurrent`、`simUpdated` 和 `shadowUpdated`。不要手改刷新时间或直接改历史平仓状态。
   手工 `POST /api/signals/evaluate?date=`；过去的日期是补跑，信号记 `BACKFILL`、不调模型。
 - 模型：只在 `trader.ai.signal-veto-enabled=true` 的实例调用（生产外置配置已打开，开发实例保持关闭——两个实例都开会重复计费）。
   密钥放服务器 `trader.env` 的 `OPENAI_API_KEY`；本机开发放 `config/secrets.yml` 的 `trader.ai.api-key`（**缩进在 `ai:` 之下**，

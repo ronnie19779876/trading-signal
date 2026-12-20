@@ -97,4 +97,7 @@ public record RehabFactor(
     bwdA = bwdA == null ? BigDecimal.ONE : bwdA;
     bwdB = bwdB == null ? BigDecimal.ZERO : bwdB;
   }
+
+  public static final long STRUCTURAL =
+      ACT_SPLIT | ACT_JOIN | ACT_BONUS | ACT_TRANSFER | ACT_SPIN_OFF | ACT_SP_DIVIDEND;
 }

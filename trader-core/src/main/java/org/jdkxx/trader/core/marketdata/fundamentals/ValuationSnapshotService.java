@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import org.jdkxx.trader.core.marketdata.MarketDataProperties;
 import org.jdkxx.trader.core.marketdata.SnapshotWindow;
 import org.jdkxx.trader.core.marketdata.jobs.JobContext;
+import org.jdkxx.trader.core.marketdata.jobs.JobWindow;
 import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
 import org.jdkxx.trader.core.marketdata.universe.UnknownSymbolGuard;
 import org.jdkxx.trader.domain.Instrument;
@@ -80,15 +81,28 @@ public class ValuationSnapshotService {
   }
 
   public String run(JobContext ctx) throws Exception {
+    return run(ctx, false);
+  }
+
+  public String run(JobContext original, boolean repair) throws Exception {
+    JobContext ctx = original;
     Optional<LocalDate> asOf = asOfDate();
     if (asOf.isEmpty()) {
       return OUTSIDE + "；未取快照";
     }
     LocalDate tradeDate = asOf.get();
+    var zone = ZoneId.of(props.zone());
+    if (repair)
+      ctx = new JobWindow(original, clock, tradeDate.atTime(21, 50).atZone(zone).toInstant());
 
     Map<Instrument, Long> ids = new LinkedHashMap<>();
     for (InstrumentRow r : union(scope.universe(), scope.poolAndHoldings())) {
       ids.put(new Instrument(r.market(), r.symbol()), r.id());
+    }
+    if (repair) {
+      var present = new java.util.HashSet<>(valuations.instrumentIdsOn(tradeDate));
+      ids.values().removeIf(present::contains);
+      if (ids.isEmpty()) return "执行前复查，估值已齐";
     }
     List<Instrument> targets = List.copyOf(ids.keySet());
     int batch =
@@ -99,7 +113,7 @@ public class ValuationSnapshotService {
     int written = 0;
     int failed = 0;
     for (int from = 0; from < targets.size(); from += batch) {
-      if (ctx.cancelled()) {
+      if (JobWindow.stop(ctx, 95)) {
         ctx.partial("已取消");
         break;
       }
@@ -137,7 +151,7 @@ public class ValuationSnapshotService {
                 .filter(i -> !out.exclude().contains(i.symbol().toUpperCase(Locale.ROOT)))
                 .toList();
         int dropped = slice.size() - kept.size();
-        if (!kept.isEmpty()) {
+        if (!kept.isEmpty() && !JobWindow.stop(ctx, 95)) {
           try {
             List<ValuationSnapshot> got = gateway.snapshots(kept).get(60, TimeUnit.SECONDS);
             ctx.partial(out.detail());

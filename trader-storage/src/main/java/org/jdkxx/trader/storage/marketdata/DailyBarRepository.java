@@ -47,6 +47,24 @@ public class DailyBarRepository {
    * written after the close.
    */
   public int upsertAll(long instrumentId, List<DailyBar> bars, String source) {
+    return write(instrumentId, bars, source, null, null);
+  }
+
+  public int fillMissing(
+      long instrumentId,
+      List<DailyBar> bars,
+      String source,
+      LocalDate today,
+      java.time.Instant boundary) {
+    return write(instrumentId, bars, source, today, boundary);
+  }
+
+  private int write(
+      long instrumentId,
+      List<DailyBar> bars,
+      String source,
+      LocalDate today,
+      java.time.Instant boundary) {
     if (bars.isEmpty()) {
       return 0;
     }
@@ -69,27 +87,41 @@ public class DailyBarRepository {
             b.blank(),
             source
           });
+      if (today != null) {
+        var a = java.util.Arrays.copyOf(args.getLast(), 16);
+        a[14] = Date.valueOf(today);
+        a[15] = java.sql.Timestamp.from(boundary);
+        args.set(args.size() - 1, a);
+      }
     }
-    jdbc.batchUpdate(
-        """
-                INSERT INTO daily_bar (instrument_id, trade_date, open, high, low, close, last_close, volume, turnover,
-                                       turnover_rate, change_rate, pe, blank, source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (instrument_id, trade_date) DO UPDATE SET
-                    open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close,
-                    last_close = EXCLUDED.last_close, volume = EXCLUDED.volume, turnover = EXCLUDED.turnover,
-                    turnover_rate = EXCLUDED.turnover_rate, change_rate = EXCLUDED.change_rate, pe = EXCLUDED.pe,
-                    blank = EXCLUDED.blank, source = EXCLUDED.source, fetched_at = now()""",
-        args);
-    return bars.size();
+    int[] counts =
+        jdbc.batchUpdate(
+            """
+            INSERT INTO daily_bar (instrument_id, trade_date, open, high, low, close, last_close, volume, turnover,
+                                   turnover_rate, change_rate, pe, blank, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (instrument_id, trade_date) DO UPDATE SET
+                open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close,
+                last_close = EXCLUDED.last_close, volume = EXCLUDED.volume, turnover = EXCLUDED.turnover,
+                turnover_rate = EXCLUDED.turnover_rate, change_rate = EXCLUDED.change_rate, pe = EXCLUDED.pe,
+                blank = EXCLUDED.blank, source = EXCLUDED.source, fetched_at = now()\
+            """
+                + (today == null
+                    ? ""
+                    : " WHERE daily_bar.trade_date=? AND daily_bar.fetched_at<=?"),
+            args);
+    return today == null
+        ? bars.size()
+        : (int) java.util.Arrays.stream(counts).filter(x -> x != 0).count();
   }
 
   public List<DailyBar> find(
       Instrument instrument, long instrumentId, LocalDate from, LocalDate to) {
     return jdbc.query(
         """
-                SELECT trade_date, open, high, low, close, last_close, volume, turnover, turnover_rate, change_rate, pe, blank
-                FROM daily_bar WHERE instrument_id = ? AND trade_date BETWEEN ? AND ? ORDER BY trade_date""",
+        SELECT trade_date, open, high, low, close, last_close, volume, turnover, turnover_rate, change_rate, pe, blank
+        FROM daily_bar WHERE instrument_id = ? AND trade_date BETWEEN ? AND ? ORDER BY trade_date\
+        """,
         (rs, i) ->
             new DailyBar(
                 instrument,
@@ -122,8 +154,9 @@ public class DailyBarRepository {
     }
     jdbc.query(
         """
-                SELECT instrument_id, trade_date, open, high, low, close, last_close, volume, turnover, turnover_rate, change_rate, pe, blank
-                FROM daily_bar WHERE instrument_id = ANY (?) AND trade_date BETWEEN ? AND ? ORDER BY instrument_id, trade_date""",
+        SELECT instrument_id, trade_date, open, high, low, close, last_close, volume, turnover, turnover_rate, change_rate, pe, blank
+        FROM daily_bar WHERE instrument_id = ANY (?) AND trade_date BETWEEN ? AND ? ORDER BY instrument_id, trade_date\
+        """,
         rs -> {
           long id = rs.getLong("instrument_id");
           out.computeIfAbsent(id, k -> new java.util.ArrayList<>())
@@ -177,10 +210,11 @@ public class DailyBarRepository {
     Map<Long, LocalDate> m = new HashMap<>();
     jdbc.query(
         """
-                SELECT instrument_id, max(trade_date) AS d FROM daily_bar
-                WHERE trade_date < (fetched_at AT TIME ZONE CAST(? AS text))::date
-                   OR (fetched_at AT TIME ZONE CAST(? AS text))::time >= CAST(? AS time)
-                GROUP BY instrument_id""",
+        SELECT instrument_id, max(trade_date) AS d FROM daily_bar
+        WHERE trade_date < (fetched_at AT TIME ZONE CAST(? AS text))::date
+           OR (fetched_at AT TIME ZONE CAST(? AS text))::time > CAST(? AS time)
+        GROUP BY instrument_id\
+        """,
         rs -> {
           m.put(rs.getLong("instrument_id"), rs.getDate("d").toLocalDate());
         },
@@ -200,11 +234,12 @@ public class DailyBarRepository {
   public List<UnsettledBar> unsettledBars(ZoneId zone, LocalTime settledAt, int limit) {
     return jdbc.query(
         """
-                SELECT instrument_id, trade_date, fetched_at FROM daily_bar
-                WHERE trade_date >= (fetched_at AT TIME ZONE CAST(? AS text))::date
-                  AND (fetched_at AT TIME ZONE CAST(? AS text))::time < CAST(? AS time)
-                ORDER BY trade_date DESC, instrument_id
-                LIMIT ?""",
+        SELECT instrument_id, trade_date, fetched_at FROM daily_bar
+        WHERE trade_date >= (fetched_at AT TIME ZONE CAST(? AS text))::date
+          AND (fetched_at AT TIME ZONE CAST(? AS text))::time <= CAST(? AS time)
+        ORDER BY trade_date DESC, instrument_id
+        LIMIT ?\
+        """,
         (rs, i) ->
             new UnsettledBar(
                 rs.getLong(1), rs.getDate(2).toLocalDate(), rs.getTimestamp(3).toInstant()),
@@ -223,9 +258,10 @@ public class DailyBarRepository {
     Integer n =
         jdbc.queryForObject(
             """
-                SELECT count(*) FROM daily_bar
-                WHERE trade_date >= (fetched_at AT TIME ZONE CAST(? AS text))::date
-                  AND (fetched_at AT TIME ZONE CAST(? AS text))::time < CAST(? AS time)""",
+            SELECT count(*) FROM daily_bar
+            WHERE trade_date >= (fetched_at AT TIME ZONE CAST(? AS text))::date
+              AND (fetched_at AT TIME ZONE CAST(? AS text))::time <= CAST(? AS time)\
+            """,
             Integer.class,
             zone.getId(),
             zone.getId(),
@@ -259,10 +295,10 @@ public class DailyBarRepository {
     return jdbc
         .query(
             """
-                SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY pe) AS median
-                FROM daily_bar WHERE instrument_id = ? AND trade_date >= ? AND pe > 0
-                HAVING count(*) > 0
-                """,
+            SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY pe) AS median
+            FROM daily_bar WHERE instrument_id = ? AND trade_date >= ? AND pe > 0
+            HAVING count(*) > 0
+            """,
             (rs, n) -> rs.getDouble("median"),
             instrumentId,
             java.sql.Date.valueOf(from))
@@ -272,7 +308,8 @@ public class DailyBarRepository {
 
   public Coverage coverage() {
     return jdbc.queryForObject(
-        "SELECT count(*) AS rows, count(DISTINCT instrument_id) AS instruments, min(trade_date) AS mn, max(trade_date) AS mx FROM daily_bar",
+        "SELECT count(*) AS rows, count(DISTINCT instrument_id) AS instruments, min(trade_date) AS"
+            + " mn, max(trade_date) AS mx FROM daily_bar",
         (rs, i) ->
             new Coverage(
                 rs.getLong("rows"),
@@ -291,7 +328,8 @@ public class DailyBarRepository {
       return m;
     }
     jdbc.query(
-        "SELECT instrument_id, close FROM daily_bar WHERE trade_date = ? AND instrument_id = ANY (?)",
+        "SELECT instrument_id, close FROM daily_bar WHERE trade_date = ? AND instrument_id = ANY"
+            + " (?)",
         rs -> {
           m.put(rs.getLong(1), rs.getBigDecimal(2));
         },
@@ -336,13 +374,14 @@ public class DailyBarRepository {
   public List<ContinuityIssue> continuityIssues(LocalDate from, LocalDate to, int limit) {
     return jdbc.query(
         """
-                SELECT instrument_id, trade_date, last_close, prev FROM (
-                    SELECT instrument_id, trade_date, last_close,
-                           lag(close) OVER (PARTITION BY instrument_id ORDER BY trade_date) AS prev
-                    FROM daily_bar WHERE trade_date BETWEEN ? AND ?
-                ) x WHERE prev IS NOT NULL AND last_close IS NOT NULL AND abs(last_close - prev) > 0.0005
-                  AND trade_date >= ?
-                ORDER BY trade_date DESC, instrument_id LIMIT ?""",
+        SELECT instrument_id, trade_date, last_close, prev FROM (
+            SELECT instrument_id, trade_date, last_close,
+                   lag(close) OVER (PARTITION BY instrument_id ORDER BY trade_date) AS prev
+            FROM daily_bar WHERE trade_date BETWEEN ? AND ?
+        ) x WHERE prev IS NOT NULL AND last_close IS NOT NULL AND abs(last_close - prev) > 0.0005
+          AND trade_date >= ?
+        ORDER BY trade_date DESC, instrument_id LIMIT ?\
+        """,
         (rs, i) ->
             new ContinuityIssue(
                 rs.getLong(1),
@@ -364,12 +403,13 @@ public class DailyBarRepository {
     Integer n =
         jdbc.queryForObject(
             """
-                SELECT count(*) FROM (
-                    SELECT trade_date, last_close,
-                           lag(close) OVER (PARTITION BY instrument_id ORDER BY trade_date) AS prev
-                    FROM daily_bar WHERE trade_date BETWEEN ? AND ?
-                ) x WHERE prev IS NOT NULL AND last_close IS NOT NULL AND abs(last_close - prev) > 0.0005
-                  AND trade_date >= ?""",
+            SELECT count(*) FROM (
+                SELECT trade_date, last_close,
+                       lag(close) OVER (PARTITION BY instrument_id ORDER BY trade_date) AS prev
+                FROM daily_bar WHERE trade_date BETWEEN ? AND ?
+            ) x WHERE prev IS NOT NULL AND last_close IS NOT NULL AND abs(last_close - prev) > 0.0005
+              AND trade_date >= ?\
+            """,
             Integer.class,
             Date.valueOf(from.minusDays(7)),
             Date.valueOf(to),
@@ -392,13 +432,14 @@ public class DailyBarRepository {
   public DaySanity sanityOn(LocalDate date) {
     return jdbc.queryForObject(
         """
-                SELECT count(*) AS bars,
-                       count(*) FILTER (WHERE high < low OR close > high OR close < low OR open > high OR open < low) AS ohlc,
-                       count(*) FILTER (WHERE close <= 0) AS nonpos,
-                       count(*) FILTER (WHERE blank) AS blank,
-                       count(*) FILTER (WHERE volume = 0) AS zerovol,
-                       count(*) FILTER (WHERE turnover IS NULL) AS nullturn
-                FROM daily_bar WHERE trade_date = ?""",
+        SELECT count(*) AS bars,
+               count(*) FILTER (WHERE high < low OR close > high OR close < low OR open > high OR open < low) AS ohlc,
+               count(*) FILTER (WHERE close <= 0) AS nonpos,
+               count(*) FILTER (WHERE blank) AS blank,
+               count(*) FILTER (WHERE volume = 0) AS zerovol,
+               count(*) FILTER (WHERE turnover IS NULL) AS nullturn
+        FROM daily_bar WHERE trade_date = ?\
+        """,
         (rs, i) ->
             new DaySanity(
                 rs.getLong("bars"),
@@ -444,7 +485,8 @@ public class DailyBarRepository {
     return jdbc.query(
         "SELECT trade_date FROM daily_bar WHERE instrument_id IN ("
             + ids
-            + ") AND trade_date >= ? AND trade_date < ? GROUP BY trade_date HAVING count(*) >= ? ORDER BY trade_date",
+            + ") AND trade_date >= ? AND trade_date < ? GROUP BY trade_date HAVING count(*) >= ?"
+            + " ORDER BY trade_date",
         (rs, i) -> rs.getDate(1).toLocalDate(),
         Date.valueOf(from),
         Date.valueOf(to),
@@ -495,22 +537,23 @@ public class DailyBarRepository {
     args.add(limit);
     return jdbc.query(
         """
-                WITH span AS (
-                    SELECT instrument_id, min(trade_date) AS first_bar, max(trade_date) AS last_bar
-                    FROM daily_bar%s GROUP BY instrument_id)
-                SELECT s.instrument_id,
-                       count(*) AS missing,
-                       min(t.trade_date) AS first_missing,
-                       max(t.trade_date) AS last_missing
-                FROM span s
-                JOIN trading_day t ON t.market = 'US'
-                     AND t.trade_date BETWEEN greatest(s.first_bar, ?) AND least(s.last_bar, ?)
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM daily_bar b
-                    WHERE b.instrument_id = s.instrument_id AND b.trade_date = t.trade_date)
-                GROUP BY s.instrument_id
-                ORDER BY missing DESC
-                LIMIT ?"""
+        WITH span AS (
+            SELECT instrument_id, min(trade_date) AS first_bar, max(trade_date) AS last_bar
+            FROM daily_bar%s GROUP BY instrument_id)
+        SELECT s.instrument_id,
+               count(*) AS missing,
+               min(t.trade_date) AS first_missing,
+               max(t.trade_date) AS last_missing
+        FROM span s
+        JOIN trading_day t ON t.market = 'US'
+             AND t.trade_date BETWEEN greatest(s.first_bar, ?) AND least(s.last_bar, ?)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM daily_bar b
+            WHERE b.instrument_id = s.instrument_id AND b.trade_date = t.trade_date)
+        GROUP BY s.instrument_id
+        ORDER BY missing DESC
+        LIMIT ?\
+        """
             .formatted(filter),
         (rs, i) ->
             new InstrumentGap(
@@ -554,16 +597,17 @@ public class DailyBarRepository {
     // number of groups equals count(DISTINCT instrument_id); checked on db_trader_dev 2026-10-31.
     return jdbc.queryForObject(
         """
-                WITH span AS (
-                    SELECT instrument_id, min(trade_date) AS first_bar, max(trade_date) AS last_bar
-                    FROM daily_bar%s GROUP BY instrument_id)
-                SELECT count(DISTINCT s.instrument_id) AS instruments, count(*) AS missing
-                FROM span s
-                JOIN trading_day t ON t.market = 'US'
-                     AND t.trade_date BETWEEN greatest(s.first_bar, ?) AND least(s.last_bar, ?)
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM daily_bar b
-                    WHERE b.instrument_id = s.instrument_id AND b.trade_date = t.trade_date)"""
+        WITH span AS (
+            SELECT instrument_id, min(trade_date) AS first_bar, max(trade_date) AS last_bar
+            FROM daily_bar%s GROUP BY instrument_id)
+        SELECT count(DISTINCT s.instrument_id) AS instruments, count(*) AS missing
+        FROM span s
+        JOIN trading_day t ON t.market = 'US'
+             AND t.trade_date BETWEEN greatest(s.first_bar, ?) AND least(s.last_bar, ?)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM daily_bar b
+            WHERE b.instrument_id = s.instrument_id AND b.trade_date = t.trade_date)\
+        """
             .formatted(filter),
         (rs, i) -> new GapTotals(rs.getLong("instruments"), rs.getLong("missing")),
         args.toArray());
@@ -586,13 +630,14 @@ public class DailyBarRepository {
   public List<PhantomBar> phantomBars(int limit) {
     return jdbc.query(
         """
-                WITH span AS (SELECT min(trade_date) AS lo, max(trade_date) AS hi FROM trading_day WHERE market = 'US')
-                SELECT b.instrument_id, b.trade_date, b.open, b.high, b.low, b.close, b.volume, b.turnover
-                FROM daily_bar b, span s
-                WHERE b.trade_date BETWEEN s.lo AND s.hi
-                  AND NOT EXISTS (SELECT 1 FROM trading_day t WHERE t.market = 'US' AND t.trade_date = b.trade_date)
-                ORDER BY b.trade_date
-                LIMIT ?""",
+        WITH span AS (SELECT min(trade_date) AS lo, max(trade_date) AS hi FROM trading_day WHERE market = 'US')
+        SELECT b.instrument_id, b.trade_date, b.open, b.high, b.low, b.close, b.volume, b.turnover
+        FROM daily_bar b, span s
+        WHERE b.trade_date BETWEEN s.lo AND s.hi
+          AND NOT EXISTS (SELECT 1 FROM trading_day t WHERE t.market = 'US' AND t.trade_date = b.trade_date)
+        ORDER BY b.trade_date
+        LIMIT ?\
+        """,
         (rs, i) ->
             new PhantomBar(
                 rs.getLong("instrument_id"),
@@ -624,10 +669,11 @@ public class DailyBarRepository {
     Integer n =
         jdbc.queryForObject(
             """
-                WITH span AS (SELECT min(trade_date) AS lo, max(trade_date) AS hi FROM trading_day WHERE market = 'US')
-                SELECT count(*) FROM daily_bar b, span s
-                WHERE b.trade_date BETWEEN s.lo AND s.hi
-                  AND NOT EXISTS (SELECT 1 FROM trading_day t WHERE t.market = 'US' AND t.trade_date = b.trade_date)""",
+            WITH span AS (SELECT min(trade_date) AS lo, max(trade_date) AS hi FROM trading_day WHERE market = 'US')
+            SELECT count(*) FROM daily_bar b, span s
+            WHERE b.trade_date BETWEEN s.lo AND s.hi
+              AND NOT EXISTS (SELECT 1 FROM trading_day t WHERE t.market = 'US' AND t.trade_date = b.trade_date)\
+            """,
             Integer.class);
     return n == null ? 0 : n;
   }
@@ -663,13 +709,14 @@ public class DailyBarRepository {
     }
     return jdbc.update(
         """
-                WITH span AS (SELECT min(trade_date) AS lo, max(trade_date) AS hi FROM trading_day WHERE market = 'US')
-                DELETE FROM daily_bar b
-                USING span s
-                WHERE b.trade_date BETWEEN s.lo AND s.hi
-                  AND NOT EXISTS (SELECT 1 FROM trading_day t WHERE t.market = 'US' AND t.trade_date = b.trade_date)
-                  AND EXISTS (SELECT 1 FROM (VALUES %s) AS v(id, d)
-                              WHERE v.id = b.instrument_id AND v.d = b.trade_date)"""
+        WITH span AS (SELECT min(trade_date) AS lo, max(trade_date) AS hi FROM trading_day WHERE market = 'US')
+        DELETE FROM daily_bar b
+        USING span s
+        WHERE b.trade_date BETWEEN s.lo AND s.hi
+          AND NOT EXISTS (SELECT 1 FROM trading_day t WHERE t.market = 'US' AND t.trade_date = b.trade_date)
+          AND EXISTS (SELECT 1 FROM (VALUES %s) AS v(id, d)
+                      WHERE v.id = b.instrument_id AND v.d = b.trade_date)\
+        """
             .formatted(values),
         args.toArray());
   }
@@ -695,7 +742,8 @@ public class DailyBarRepository {
   public Optional<InstrumentCoverage> coverage(long instrumentId) {
     return jdbc
         .query(
-            "SELECT count(*) AS rows, min(trade_date) AS mn, max(trade_date) AS mx FROM daily_bar WHERE instrument_id = ?",
+            "SELECT count(*) AS rows, min(trade_date) AS mn, max(trade_date) AS mx FROM daily_bar"
+                + " WHERE instrument_id = ?",
             (rs, i) ->
                 rs.getLong("rows") == 0
                     ? null
@@ -720,7 +768,8 @@ public class DailyBarRepository {
 
   public List<InstrumentCoverage> coverageByInstrument() {
     return jdbc.query(
-        "SELECT instrument_id, count(*) AS rows, min(trade_date) AS mn, max(trade_date) AS mx FROM daily_bar GROUP BY instrument_id",
+        "SELECT instrument_id, count(*) AS rows, min(trade_date) AS mn, max(trade_date) AS mx FROM"
+            + " daily_bar GROUP BY instrument_id",
         COVERAGE);
   }
 
@@ -733,8 +782,8 @@ public class DailyBarRepository {
       return List.of();
     }
     return jdbc.query(
-        "SELECT instrument_id, count(*) AS rows, min(trade_date) AS mn, max(trade_date) AS mx FROM daily_bar "
-            + "WHERE instrument_id = ANY (?) GROUP BY instrument_id",
+        "SELECT instrument_id, count(*) AS rows, min(trade_date) AS mn, max(trade_date) AS mx FROM"
+            + " daily_bar WHERE instrument_id = ANY (?) GROUP BY instrument_id",
         COVERAGE,
         (Object) instrumentIds.toArray(Long[]::new));
   }

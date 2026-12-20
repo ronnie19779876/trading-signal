@@ -1,6 +1,11 @@
 package org.jdkxx.trader.core.signal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
@@ -8,11 +13,21 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import org.jdkxx.trader.core.marketdata.bars.SettledCutoff;
+import org.jdkxx.trader.core.marketdata.jobs.JobContext;
+import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
 import org.jdkxx.trader.domain.DailyBar;
 import org.jdkxx.trader.domain.Instrument;
 import org.jdkxx.trader.domain.PoolRole;
+import org.jdkxx.trader.domain.RehabFactor;
+import org.jdkxx.trader.domain.signal.SentinelThresholds;
+import org.jdkxx.trader.domain.signal.SignalInputs;
 import org.jdkxx.trader.domain.signal.SignalSuppression.PreviousDay;
+import org.jdkxx.trader.storage.marketdata.TradingDayRepository;
+import org.jdkxx.trader.storage.signal.EntrySignalRepository;
+import org.jdkxx.trader.storage.signal.SignalEvaluationRepository;
 import org.jdkxx.trader.storage.signal.SignalEvaluationRow;
+import org.jdkxx.trader.storage.signal.SignalStore;
 import org.junit.jupiter.api.Test;
 
 class SignalEvaluationServiceTest {
@@ -43,6 +58,7 @@ class SignalEvaluationServiceTest {
         null,
         null,
         "f",
+        null,
         null,
         null,
         null);
@@ -200,7 +216,8 @@ class SignalEvaluationServiceTest {
             s.last().plusDays(3),
             5L,
             new ArrayList<>(),
-            new SignalEvaluationService.AiContext(true, null));
+            new SignalEvaluationService.AiContext(true, null),
+            java.time.Instant.EPOCH);
 
     assertThat(r.outcome())
         .isEqualTo(org.jdkxx.trader.domain.signal.SignalSuppression.Outcome.BLOCKED_BY_AI);
@@ -272,7 +289,8 @@ class SignalEvaluationServiceTest {
             s.last().plusDays(3),
             5L,
             new ArrayList<>(),
-            SignalEvaluationService.AiContext.OFF);
+            SignalEvaluationService.AiContext.OFF,
+            java.time.Instant.EPOCH);
 
     assertThat(r.outcome())
         .isEqualTo(org.jdkxx.trader.domain.signal.SignalSuppression.Outcome.SIGNAL);
@@ -291,7 +309,7 @@ class SignalEvaluationServiceTest {
         org.mockito.Mockito.mock(org.jdkxx.trader.core.marketdata.universe.UniverseScope.class);
     // Constituents come back by symbol (instrument table ORDER BY symbol), with holding IBKR and
     // pool member AMZN in the middle and benchmark SPY mixed in
-    org.mockito.Mockito.when(scope.universe())
+    org.mockito.Mockito.when(scope.universeOn(LocalDate.of(2026, 10, 9)))
         .thenReturn(
             List.of(
                 row(1, "AAA"),
@@ -324,7 +342,7 @@ class SignalEvaluationServiceTest {
         new SignalEvaluationService(
             scope, null, null, null, null, null, null, null, null, null, null);
 
-    assertThat(svc.targets().values())
+    assertThat(svc.targetsOn(LocalDate.of(2026, 10, 9)).values())
         .extracting(org.jdkxx.trader.storage.marketdata.InstrumentRow::symbol)
         .containsExactly("BRK.B", "IBKR", "AMZN", "TSM", "AAA", "BBB", "ZZZ");
   }
@@ -412,5 +430,164 @@ class SignalEvaluationServiceTest {
 
   private static java.util.Set<LocalDate> Set() {
     return java.util.Set.of();
+  }
+
+  @Test
+  void 周末重跑最近收盘和历史补跑都按判定日选成分() {
+    var scope = mock(UniverseScope.class);
+    var days = mock(TradingDayRepository.class);
+    var cutoff = mock(SettledCutoff.class);
+    var ledger = mock(SignalLedgerService.class);
+    var fri = LocalDate.of(2026, 10, 9);
+    when(days.between(any(), any(), any()))
+        .thenReturn(List.of(fri.minusDays(2), fri.minusDays(1), fri));
+    when(cutoff.current()).thenReturn(fri);
+    when(ledger.update(any())).thenReturn(new SignalLedgerService.Summary(0, 0, 0, 0));
+    when(scope.approximatedOn(fri.minusDays(1))).thenReturn(List.of("NDX100"));
+    var service =
+        new SignalEvaluationService(
+            scope,
+            null,
+            null,
+            days,
+            mock(SignalEvaluationRepository.class),
+            mock(EntrySignalRepository.class),
+            null,
+            ledger,
+            cutoff,
+            null,
+            null);
+    service.run(mock(JobContext.class), fri);
+    assertThat(service.run(mock(JobContext.class), fri.minusDays(1))).contains("补跑", "NDX100");
+    verify(scope).universeOn(fri);
+    verify(scope).universeOn(fri.minusDays(1));
+    verify(scope, never()).universe();
+  }
+
+  @Test
+  void staleFactorBlocksPassingSignalUntilTargetedRepair() {
+    var series = passingSeries();
+    var day = series.last();
+    var scope = mock(UniverseScope.class);
+    var days = mock(TradingDayRepository.class);
+    var ledger = mock(SignalLedgerService.class);
+    var ai = mock(org.jdkxx.trader.core.signal.ai.AiVetoService.class);
+    var store = mock(SignalStore.class);
+    var factors = mock(org.jdkxx.trader.storage.marketdata.RehabFactorRepository.class);
+    var bars = mock(org.jdkxx.trader.storage.marketdata.DailyBarRepository.class);
+    var eval = mock(SignalEvaluationRepository.class);
+    var cutoff = mock(SettledCutoff.class);
+    var ctx = mock(JobContext.class);
+    var boundary = java.time.Instant.parse("2026-11-20T21:15:00Z");
+    when(cutoff.current()).thenReturn(day);
+    when(cutoff.rehabBoundary(day)).thenReturn(boundary);
+    when(days.between(any(), any(), any())).thenReturn(new ArrayList<>(series.days()));
+    when(ledger.update(any())).thenReturn(new SignalLedgerService.Summary(0, 0, 0, 0));
+    when(scope.universeOn(day)).thenReturn(List.of(row(1, "X"), row(2, "Y")));
+    var completed = stored("EVALUATED", "PPPP", "SIGNAL");
+    when(eval.byInstrumentOn(day, "sentinel-v1")).thenReturn(java.util.Map.of(2L, completed));
+    when(factors.fetchedAt(any()))
+        .thenReturn(java.util.Map.of(1L, boundary), java.util.Map.of(1L, boundary.plusSeconds(1)));
+    when(bars.findMany(any(), any(), any())).thenReturn(java.util.Map.of(1L, series.raw()));
+    when(ai.enabledFor(any())).thenReturn(true);
+    var svc =
+        new SignalEvaluationService(
+            scope,
+            bars,
+            factors,
+            days,
+            eval,
+            mock(EntrySignalRepository.class),
+            store,
+            ledger,
+            cutoff,
+            new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules(),
+            ai);
+    svc.run(ctx, day);
+    verify(ctx).partial(any());
+    verify(store, never()).save(any(), any(), any());
+    verify(ai, never()).analyze(any(), any(), any(), any(), any());
+    verify(eval)
+        .upsertAll(
+            org.mockito.ArgumentMatchers.argThat(
+                rows ->
+                    rows.size() == 1
+                        && rows.getFirst().status().equals("SKIPPED_REHAB_NOT_READY")
+                        && rows.getFirst().atr14() == null
+                        && rows.getFirst().outcome() == null
+                        && rows.getFirst().rehabFetchedAt().equals(boundary)));
+    var pending =
+        svc.pending(
+            day,
+            java.util.Map.of(2L, completed, 1L, stored("SKIPPED_REHAB_NOT_READY", null, null)));
+    assertThat(pending.keySet()).containsExactly(1L);
+    when(ai.enabledFor(any())).thenReturn(false);
+    svc.run(mock(JobContext.class), day, pending);
+    verify(store)
+        .save(
+            org.mockito.ArgumentMatchers.argThat(
+                r -> r.instrumentId() == 1L && r.rehabFetchedAt().isAfter(boundary)),
+            any(),
+            any());
+  }
+
+  @Test
+  void eventsCanHidePassingCandidates() {
+    var s = passingSeries();
+    var th = SentinelThresholds.V1;
+    var baseline = SignalInputs.judge(s.raw(), List.of(), s.days(), s.last(), th);
+    assertThat(baseline.allPassed()).isTrue();
+    for (long flag :
+        new long[] {
+          RehabFactor.ACT_SPLIT,
+          RehabFactor.ACT_SPIN_OFF,
+          RehabFactor.ACT_SP_DIVIDEND | RehabFactor.ACT_DIVIDEND
+        }) {
+      boolean split = flag == RehabFactor.ACT_SPLIT;
+      boolean spin = flag == RehabFactor.ACT_SPIN_OFF;
+      var factor =
+          new RehabFactor(
+              X,
+              s.last(),
+              bd(split ? 0.125 : spin ? 0.5 : 1),
+              bd(split || spin ? 0 : -25),
+              null,
+              null,
+              flag,
+              null,
+              null,
+              split ? 1 : 0,
+              split ? 8 : 0);
+      var raw = new ArrayList<DailyBar>();
+      for (var b : s.raw()) {
+        if (b.tradeDate().equals(s.last())) {
+          raw.add(b);
+          continue;
+        }
+        java.util.function.UnaryOperator<BigDecimal> reverse =
+            v -> v.subtract(factor.fwdB()).divide(factor.fwdA());
+        raw.add(
+            new DailyBar(
+                X,
+                b.tradeDate(),
+                reverse.apply(b.open()),
+                reverse.apply(b.high()),
+                reverse.apply(b.low()),
+                reverse.apply(b.close()),
+                null,
+                split ? b.volume() / 8 : b.volume(),
+                null,
+                null,
+                null,
+                null,
+                false));
+      }
+      var old = SignalInputs.judge(raw, List.of(), s.days(), s.last(), th);
+      var fixed = SignalInputs.judge(raw, List.of(factor), s.days(), s.last(), th);
+      assertThat(old.allPassed()).as("missing factor %s", flag).isFalse();
+      assertThat(fixed.allPassed()).isTrue();
+      assertThat(fixed.indicators().get("atr14")).isEqualTo(baseline.indicators().get("atr14"));
+      assertThat(fixed.exitPlan()).isEqualTo(baseline.exitPlan());
+    }
   }
 }

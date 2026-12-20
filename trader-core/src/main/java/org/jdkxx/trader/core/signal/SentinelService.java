@@ -71,7 +71,9 @@ public class SentinelService {
       List<LocalDate> droppedNonTradingDays,
       List<LocalDate> missingTradingDays,
       String fingerprint,
-      Map<String, Object> thresholds) {}
+      Map<String, Object> thresholds,
+      boolean rehabReady,
+      java.time.Instant rehabFetchedAt) {}
 
   /** Single-day judgement. A null date means the latest settled trading day. */
   public Judgement evaluate(String symbol, LocalDate date) {
@@ -90,13 +92,16 @@ public class SentinelService {
         p.skipped() != null
             ? p.skipped()
             : org.jdkxx.trader.domain.signal.SentinelEvaluator.evaluate(p.bars(), asOf, thresholds);
+    var fetched = rehabs.fetchedAt(List.of(row.id())).get(row.id());
     return new Judgement(
         row.symbol(),
         e,
         p.droppedNonTradingDays(),
         p.missingTradingDays(),
         p.fingerprint(),
-        thresholds.toMap());
+        thresholds.toMap(),
+        fetched != null && fetched.isAfter(cutoff.rehabBoundary(asOf)),
+        fetched);
   }
 
   public record ChartBar(

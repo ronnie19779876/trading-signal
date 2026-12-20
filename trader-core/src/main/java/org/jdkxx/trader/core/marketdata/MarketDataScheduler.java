@@ -117,12 +117,15 @@ public class MarketDataScheduler {
     note(
         "OK",
         gap.describe()
-            + "；已提交补跑："
-            + (gap.barsMissing() ? "每日增量 " : "")
+            + "；请求补跑："
+            + (gap.barsMissing() ? "日线定向补缺 " : "")
             + (gap.valuationMissing() ? "估值快照" : ""));
     if (gap.barsMissing()) {
       submitter.submit(
-          "补跑每日增量", Jobs.DAILY_INCREMENT, "CATCHUP", () -> facade.increment("CATCHUP"));
+          "定向补缺",
+          Jobs.BAR_REPAIR,
+          "CATCHUP",
+          () -> facade.repairBars(gap.expected(), catchUpService));
     }
     if (gap.valuationMissing()) {
       submitter.submit(

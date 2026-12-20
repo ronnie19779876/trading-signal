@@ -119,7 +119,7 @@ onMounted(() => {
         </template>
       </div>
       <div v-if="summary.tradingDay !== false" class="kv-grid">
-        <div class="kv"><label>评估</label><b class="num">{{ summary.evaluations ?? 0 }} / {{ summary.targets ?? '—' }}</b></div>
+        <div class="kv"><label>范围内评估</label><b class="num">{{ summary.inScope ?? summary.evaluations ?? 0 }} / {{ summary.targets ?? '—' }}</b></div>
         <div class="kv"><label>四门全过（新信号）</label><b class="num">{{ summary.signals ?? 0 }}</b></div>
         <div class="kv"><label>其中池与持仓</label><b class="num sig">{{ summary.poolSignals ?? 0 }}</b></div>
         <div class="kv"><label>AI 分析</label><b class="num">{{ summary.aiAnalyses ?? 0 }}</b></div>

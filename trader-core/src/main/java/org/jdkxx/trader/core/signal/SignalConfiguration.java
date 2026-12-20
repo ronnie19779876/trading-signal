@@ -5,6 +5,8 @@ import java.time.Clock;
 import java.time.ZoneId;
 import org.jdkxx.trader.core.marketdata.InstrumentDirectory;
 import org.jdkxx.trader.core.marketdata.MarketDataProperties;
+import org.jdkxx.trader.core.marketdata.bars.DailyRehabService;
+import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.core.marketdata.bars.SettledCutoff;
 import org.jdkxx.trader.core.marketdata.jobs.JobService;
 import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
@@ -73,8 +75,9 @@ public class SignalConfiguration {
       InstrumentDirectory directory,
       DailyBarRepository bars,
       RehabFactorRepository rehabs,
-      TradingDayRepository days) {
-    return new SignalLedgerService(signals, tracks, directory, bars, rehabs, days);
+      TradingDayRepository days,
+      RehabReadiness readiness) {
+    return new SignalLedgerService(signals, tracks, directory, bars, rehabs, days, readiness);
   }
 
   @Bean
@@ -128,7 +131,8 @@ public class SignalConfiguration {
       InstrumentDirectory directory,
       TradingDayRepository days,
       SettledCutoff cutoff,
-      org.jdkxx.trader.storage.signal.AiAnalysisRepository analyses) {
+      org.jdkxx.trader.storage.signal.AiAnalysisRepository analyses,
+      DailyRehabService dailyRehab) {
     return new SignalFacade(
         jobs,
         evaluation,
@@ -139,7 +143,8 @@ public class SignalConfiguration {
         directory,
         days,
         cutoff,
-        analyses);
+        analyses,
+        dailyRehab);
   }
 
   @Bean
@@ -151,7 +156,8 @@ public class SignalConfiguration {
       TradingDayRepository days,
       JobRunRepository jobRuns,
       MarketDataProperties marketData,
-      org.jdkxx.trader.storage.signal.AiAnalysisRepository analyses) {
+      org.jdkxx.trader.storage.signal.AiAnalysisRepository analyses,
+      RehabReadiness readiness) {
     return new SignalAuditService(
         evaluation,
         evaluations,
@@ -161,7 +167,8 @@ public class SignalConfiguration {
         jobRuns,
         analyses,
         Clock.systemUTC(),
-        ZoneId.of(marketData.zone()));
+        ZoneId.of(marketData.zone()),
+        readiness);
   }
 
   @Bean

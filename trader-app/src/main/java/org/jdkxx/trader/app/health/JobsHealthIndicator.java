@@ -59,6 +59,10 @@ public class JobsHealthIndicator implements HealthIndicator {
   private static final List<String> WATCHED =
       List.of(
           Jobs.DAILY_INCREMENT,
+          Jobs.REHAB_DAILY,
+          Jobs.BAR_REPAIR,
+          Jobs.SIGNAL_LEDGER,
+          org.jdkxx.trader.core.selection.SelectionJobs.SIM_UPDATE,
           Jobs.VALUATION_SNAPSHOT,
           Jobs.UNIVERSE_SYNC,
           Jobs.FINANCIALS_REFRESH,
@@ -105,6 +109,24 @@ public class JobsHealthIndicator implements HealthIndicator {
         if ("FAILED".equals(r.status()) || "SKIPPED".equals(r.status())) {
           degraded = true;
         }
+      }
+      var local = clock.instant().atZone(java.time.ZoneId.of("America/New_York"));
+      var rehab = latest.get(Jobs.REHAB_DAILY);
+      long outstanding = jobs.rehabSkips(local.toLocalDate());
+      boolean lastAttempt =
+          rehab != null
+              && "CATCHUP".equals(rehab.trigger())
+              && "PARTIAL".equals(rehab.status())
+              && rehab
+                  .startedAt()
+                  .atZone(local.getZone())
+                  .toLocalDate()
+                  .equals(local.toLocalDate());
+      if (lastAttempt || outstanding > 0) {
+        b.withDetail(
+            "rehabCoverage", "复权未就绪评估 " + outstanding + " 只" + (lastAttempt ? "，末轮刷新部分失败" : ""));
+        if (outstanding > 0 && !local.toLocalTime().isBefore(java.time.LocalTime.of(18, 10)))
+          degraded = true;
       }
       Instant since = clock.instant().minus(OVERDUE);
       if (!jobs.succeededSince(Jobs.DAILY_INCREMENT, since)) {

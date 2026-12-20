@@ -86,7 +86,15 @@ class MarketDataSchedulerTest {
 
     scheduler.catchUp();
 
-    verify(facade).increment("CATCHUP");
+    verify(facade).repairBars(THU, catchUp);
     verify(fundamentals).refreshValuation("CATCHUP");
+  }
+
+  @Test
+  void paperGapDoesNotTriggerValuation() {
+    when(catchUp.check()).thenReturn(new CatchUpService.Gap(THU, true, 2, 2, 2, 1));
+    scheduler.catchUp();
+    verify(facade).repairBars(THU, catchUp);
+    verifyNoInteractions(fundamentals);
   }
 }

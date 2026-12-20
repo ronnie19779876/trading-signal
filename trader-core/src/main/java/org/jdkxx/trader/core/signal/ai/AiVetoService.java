@@ -16,6 +16,7 @@ import org.jdkxx.trader.ai.veto.EvidenceVerifier;
 import org.jdkxx.trader.ai.veto.Prompts;
 import org.jdkxx.trader.ai.veto.VetoClient;
 import org.jdkxx.trader.ai.veto.VetoRule;
+import org.jdkxx.trader.core.marketdata.jobs.JobWindow;
 import org.jdkxx.trader.domain.signal.SentinelEvaluation;
 import org.jdkxx.trader.domain.signal.SignalSuppression.AiVerdict;
 import org.jdkxx.trader.storage.marketdata.InstrumentRow;
@@ -79,6 +80,10 @@ public class AiVetoService {
 
   public Instant jobDeadline() {
     return clock.instant().plus(props.jobBudget());
+  }
+
+  public Instant deadlineFor(org.jdkxx.trader.core.marketdata.jobs.JobContext ctx) {
+    return JobWindow.cap(ctx, jobDeadline(), 120 + props.timeout().toSeconds());
   }
 
   /**

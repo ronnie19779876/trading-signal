@@ -38,6 +38,8 @@ const stop = computed(() => (e.value?.gates.find((g) => g.gate === 'RISK')?.valu
     <div v-loading="loading" class="drawer">
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
       <template v-if="e && symbol && date">
+        <el-alert v-if="j && !j.rehabReady" type="warning" show-icon :closable="false"
+                  :title="`复权尚未就绪，以下仅为试算。最近刷新 ${j.rehabFetchedAt ?? '从未'}`" />
         <el-card v-if="e.status === 'EVALUATED'" shadow="never">
           <SignalChart :symbol="symbol" :as-of="date" :stop="stop" :plus-one-r="e.exitPlan?.plusOneR" :chandelier="e.exitPlan?.chandelierStop"
                        :target="e.exitPlan?.target" :zone="e.hitZone" />

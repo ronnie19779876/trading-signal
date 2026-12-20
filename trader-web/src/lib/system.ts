@@ -7,16 +7,18 @@ type TagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
 
 /** Job types (one-to-one with the backend Jobs constants); unknown ones are shown as-is */
 export const JOB_LABEL: Record<string, string> = {
-  DAILY_INCREMENT: '每日增量',
+  BAR_REPAIR: '日线定向补缺', DAILY_INCREMENT: '每日增量',
   VALUATION_SNAPSHOT: '估值快照',
   ACCOUNT_SNAPSHOT: '账户快照',
+  SIGNAL_LEDGER: '信号账本补算',
+  SELECTION_SIM: '模拟交易重算',
   SIGNAL_EVALUATION: '信号评估',
   CATCHUP_CHECK: '补偿检查',
   UNIVERSE_SYNC: '成分股同步',
   FINANCIALS_REFRESH: '财报刷新',
   UNIVERSE_REFRESH: '全量轮转拉 K 线',
   DEEP_BACKFILL: '深度回补',
-  REHAB_REFRESH: '复权因子刷新',
+  REHAB_DAILY: '池外每日复权', REHAB_REFRESH: '复权因子刷新',
   CALENDAR_BACKFILL: '交易日历回补',
 }
 export const jobLabel = (job: string) => JOB_LABEL[job] ?? job

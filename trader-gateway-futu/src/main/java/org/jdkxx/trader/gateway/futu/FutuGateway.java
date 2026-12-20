@@ -398,6 +398,12 @@ public class FutuGateway
   }
 
   @Override
+  public CompletableFuture<List<RehabFactor>> rehab(
+      Instrument instrument, java.util.function.BooleanSupplier allowed, boolean slow) {
+    return requireQot(() -> marketData.rehab(instrument, allowed, slow));
+  }
+
+  @Override
   public CompletableFuture<List<TradingDay>> tradingDays(
       Market market, LocalDate from, LocalDate to) {
     return requireQot(() -> marketData.tradingDays(market, from, to));

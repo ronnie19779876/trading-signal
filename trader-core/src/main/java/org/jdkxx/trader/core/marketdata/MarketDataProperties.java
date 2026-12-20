@@ -79,7 +79,8 @@ public record MarketDataProperties(
       @DefaultValue("true") boolean universeIncrement,
       @DefaultValue("1000") int fullCount,
       @DefaultValue("5") int overlap,
-      @DefaultValue("5") int rehabSpreadDays) {}
+      @DefaultValue("5") int rehabSpreadDays,
+      @DefaultValue("true") boolean dailyRehab) {}
 
   public record History(
       @DefaultValue("2006-01-01") LocalDate from, @DefaultValue("10") int quotaReserve) {}

@@ -59,7 +59,14 @@ class CatchUpServiceTest {
     UniverseScope scope = mock(UniverseScope.class);
     when(scope.universe()).thenReturn(List.of(row(1, "AAPL"), row(2, "MSFT")));
     when(scope.poolAndHoldings()).thenReturn(List.of(row(1, "AAPL")));
-    return new CatchUpService(TestProperties.defaults(), scope, bars, valuations, days, AT_21_ET);
+    return new CatchUpService(
+        TestProperties.defaults(),
+        scope,
+        bars,
+        valuations,
+        days,
+        AT_21_ET,
+        mock(org.jdkxx.trader.core.marketdata.bars.PaperBarRepair.class));
   }
 
   @Test

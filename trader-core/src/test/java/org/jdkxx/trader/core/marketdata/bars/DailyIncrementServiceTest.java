@@ -39,7 +39,8 @@ class DailyIncrementServiceTest {
   @Test
   void 缺几个交易日就补几根加重叠() {
     DailyIncrementService s =
-        new DailyIncrementService(props(), null, null, null, null, null, null, Clock.systemUTC());
+        new DailyIncrementService(
+            props(), null, null, null, null, null, null, Clock.systemUTC(), null);
     assertThat(s.countFor(null, LocalDate.of(2026, 9, 3), DAYS)).isEqualTo(1000);
     assertThat(s.countFor(LocalDate.of(2026, 9, 3), LocalDate.of(2026, 9, 3), DAYS)).isZero();
     assertThat(s.countFor(LocalDate.of(2026, 9, 1), LocalDate.of(2026, 9, 3), DAYS))

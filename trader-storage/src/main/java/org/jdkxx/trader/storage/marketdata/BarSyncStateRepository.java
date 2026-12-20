@@ -5,6 +5,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -82,31 +83,23 @@ public class BarSyncStateRepository {
       boolean usedHistQuota) {
     jdbc.update(
         """
-                INSERT INTO bar_sync_state (instrument_id, depth, earliest_date, latest_date, bar_count, last_success_at, last_error, hist_quota_used_at)
-                VALUES (?, ?, ?, ?, ?, now(), NULL, ?)
-                ON CONFLICT (instrument_id) DO UPDATE SET
-                    depth = CASE WHEN array_position(ARRAY['NONE', 'KL1000', 'HIST20Y'], bar_sync_state.depth)
-                                      >= array_position(ARRAY['NONE', 'KL1000', 'HIST20Y'], EXCLUDED.depth)
-                                 THEN bar_sync_state.depth ELSE EXCLUDED.depth END,
-                    earliest_date = LEAST(COALESCE(bar_sync_state.earliest_date, EXCLUDED.earliest_date), EXCLUDED.earliest_date),
-                    latest_date = GREATEST(COALESCE(bar_sync_state.latest_date, EXCLUDED.latest_date), EXCLUDED.latest_date),
-                    bar_count = EXCLUDED.bar_count, last_success_at = now(), last_error = NULL,
-                    hist_quota_used_at = COALESCE(EXCLUDED.hist_quota_used_at, bar_sync_state.hist_quota_used_at), updated_at = now()""",
+        INSERT INTO bar_sync_state (instrument_id, depth, earliest_date, latest_date, bar_count, last_success_at, last_error, hist_quota_used_at)
+        VALUES (?, ?, ?, ?, ?, now(), NULL, ?)
+        ON CONFLICT (instrument_id) DO UPDATE SET
+            depth = CASE WHEN array_position(ARRAY['NONE', 'KL1000', 'HIST20Y'], bar_sync_state.depth)
+                              >= array_position(ARRAY['NONE', 'KL1000', 'HIST20Y'], EXCLUDED.depth)
+                         THEN bar_sync_state.depth ELSE EXCLUDED.depth END,
+            earliest_date = LEAST(COALESCE(bar_sync_state.earliest_date, EXCLUDED.earliest_date), EXCLUDED.earliest_date),
+            latest_date = GREATEST(COALESCE(bar_sync_state.latest_date, EXCLUDED.latest_date), EXCLUDED.latest_date),
+            bar_count = EXCLUDED.bar_count, last_success_at = now(), last_error = NULL,
+            hist_quota_used_at = COALESCE(EXCLUDED.hist_quota_used_at, bar_sync_state.hist_quota_used_at), updated_at = now()\
+        """,
         instrumentId,
         depth,
         earliest == null ? null : Date.valueOf(earliest),
         latest == null ? null : Date.valueOf(latest),
         barCount,
         usedHistQuota ? Timestamp.from(Instant.now()) : null);
-  }
-
-  /** Marks the price-adjustment factors as refreshed now. */
-  public void rehabFetched(long instrumentId) {
-    jdbc.update(
-        """
-                INSERT INTO bar_sync_state (instrument_id, depth, rehab_fetched_at) VALUES (?, 'NONE', now())
-                ON CONFLICT (instrument_id) DO UPDATE SET rehab_fetched_at = now(), updated_at = now()""",
-        instrumentId);
   }
 
   /**
@@ -121,10 +114,11 @@ public class BarSyncStateRepository {
     }
     return jdbc.query(
         """
-                SELECT c.id FROM unnest(?::bigint[]) AS c(id)
-                LEFT JOIN bar_sync_state s ON s.instrument_id = c.id
-                WHERE s.rehab_fetched_at IS NULL OR s.rehab_fetched_at < ?
-                ORDER BY s.rehab_fetched_at NULLS FIRST""",
+        SELECT c.id FROM unnest(?::bigint[]) AS c(id)
+        LEFT JOIN bar_sync_state s ON s.instrument_id = c.id
+        WHERE s.rehab_fetched_at IS NULL OR s.rehab_fetched_at < ?
+        ORDER BY s.rehab_fetched_at NULLS FIRST\
+        """,
         (rs, i) -> rs.getLong(1),
         candidates.toArray(Long[]::new),
         Timestamp.from(olderThan));
@@ -134,9 +128,101 @@ public class BarSyncStateRepository {
   public void error(long instrumentId, String error) {
     jdbc.update(
         """
-                INSERT INTO bar_sync_state (instrument_id, depth, last_error) VALUES (?, 'NONE', ?)
-                ON CONFLICT (instrument_id) DO UPDATE SET last_error = EXCLUDED.last_error, updated_at = now()""",
+        INSERT INTO bar_sync_state (instrument_id, depth, last_error) VALUES (?, 'NONE', ?)
+        ON CONFLICT (instrument_id) DO UPDATE SET last_error = EXCLUDED.last_error, updated_at = now()\
+        """,
         instrumentId,
         error);
+  }
+
+  public record PaperData(
+      long id,
+      String symbol,
+      boolean usable,
+      Instant fetched,
+      LocalDate gap,
+      int missingCount,
+      int unsettledCount,
+      LocalDate firstUnsettled,
+      boolean calendarComplete,
+      int distance,
+      boolean invalidAction,
+      boolean needsLatestBar) {
+    public PaperData(long id, String symbol, boolean usable, Instant fetched, LocalDate gap) {
+      this(
+          id,
+          symbol,
+          usable,
+          fetched,
+          gap,
+          gap == null ? 0 : 1,
+          0,
+          null,
+          true,
+          gap == null ? 0 : 1,
+          false,
+          false);
+    }
+  }
+
+  /** A recorded blank bar is different from an absent or intraday bar. */
+  public List<PaperData> paperData(
+      Map<Long, LocalDate> starts, LocalDate through, String zone, java.time.LocalTime settled) {
+    if (starts.isEmpty()) return List.of();
+    Long[] ids = starts.keySet().toArray(Long[]::new);
+    String[] dates =
+        java.util.Arrays.stream(ids).map(id -> starts.get(id).toString()).toArray(String[]::new);
+    return jdbc.query(
+        """
+        WITH bounds AS (SELECT ?::date AS last_day, ?::time AS settled, ?::text AS zone),
+        calendar AS (
+          SELECT trade_date, row_number() OVER(ORDER BY trade_date DESC) AS distance
+          FROM trading_day, bounds WHERE market='US' AND trade_date BETWEEN ? AND last_day
+        )
+        SELECT c.id,i.symbol,i.resolve_status='RESOLVED' AND NOT i.delisted AS usable,
+               s.rehab_fetched_at,g.*,
+               EXISTS(SELECT 1 FROM rehab_factor r WHERE r.instrument_id=c.id
+                 AND r.ex_date>c.first_day AND r.ex_date<=last_day AND (
+                 ((company_act_flag & 1)<>0 AND (split_base<=0 OR split_ert<=0)) OR
+                 ((company_act_flag & 2)<>0 AND (join_base<=0 OR join_ert<=0)) OR
+                 ((company_act_flag & 4)<>0 AND (bonus_base<=0 OR bonus_ert<=0)) OR
+                 (company_act_flag & 8)<>0)) AS invalid_action
+        FROM bounds CROSS JOIN unnest(?::bigint[], ?::text[]::date[]) AS c(id, first_day)
+        LEFT JOIN instrument i ON i.id=c.id
+        LEFT JOIN bar_sync_state s ON s.instrument_id=c.id
+        CROSS JOIN LATERAL (
+          SELECT min(t.trade_date) FILTER(WHERE b.instrument_id IS NULL) AS gap,
+                 count(*) FILTER(WHERE b.instrument_id IS NULL) AS missing,
+                 count(*) FILTER(WHERE b.fetched_at<=((t.trade_date+settled) AT TIME ZONE zone)) AS unsettled,
+                 min(t.trade_date) FILTER(WHERE b.fetched_at<=((t.trade_date+settled) AT TIME ZONE zone)) AS first_unsettled,
+                 min(t.trade_date)=c.first_day AND max(t.trade_date)=last_day AS complete,
+                 max(t.distance) FILTER(WHERE b.instrument_id IS NULL) AS distance,
+                 bool_or(t.trade_date=last_day AND (b.instrument_id IS NULL
+                     OR b.fetched_at<=((t.trade_date+settled) AT TIME ZONE zone))) AS needs_latest
+          FROM calendar t LEFT JOIN daily_bar b ON b.instrument_id=c.id AND b.trade_date=t.trade_date AND b.trade_date BETWEEN c.first_day AND last_day
+          WHERE t.trade_date>=c.first_day
+        ) g
+        ORDER BY c.id
+        """,
+        (rs, i) ->
+            new PaperData(
+                rs.getLong(1),
+                rs.getString(2),
+                rs.getBoolean(3),
+                rs.getTimestamp(4) == null ? null : rs.getTimestamp(4).toInstant(),
+                rs.getObject(5, LocalDate.class),
+                rs.getInt(6),
+                rs.getInt(7),
+                rs.getObject(8, LocalDate.class),
+                rs.getBoolean(9),
+                rs.getInt(10),
+                rs.getBoolean(12),
+                rs.getBoolean(11)),
+        Date.valueOf(through),
+        settled.toString(),
+        zone,
+        Date.valueOf(java.util.Collections.min(starts.values())),
+        ids,
+        dates);
   }
 }

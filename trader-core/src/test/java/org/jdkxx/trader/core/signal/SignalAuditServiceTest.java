@@ -3,7 +3,6 @@ package org.jdkxx.trader.core.signal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -14,6 +13,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 import org.jdkxx.trader.core.marketdata.audit.BarAuditService;
+import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.domain.Market;
 import org.jdkxx.trader.domain.SecurityType;
 import org.jdkxx.trader.storage.marketdata.InstrumentRow;
@@ -75,6 +75,7 @@ class SignalAuditServiceTest {
         "fp",
         null,
         1L,
+        null,
         null);
   }
 
@@ -129,7 +130,16 @@ class SignalAuditServiceTest {
     when(tracks.staleUnfinished(D)).thenReturn(0L);
     when(jobs.latestOf(any())).thenReturn(Optional.empty());
     return new SignalAuditService(
-            evaluation, evaluations, signals, tracks, days, jobs, analyses, CLOCK, ZONE)
+            evaluation,
+            evaluations,
+            signals,
+            tracks,
+            days,
+            jobs,
+            analyses,
+            CLOCK,
+            ZONE,
+            mock(RehabReadiness.class))
         .audit(D);
   }
 
@@ -236,7 +246,7 @@ class SignalAuditServiceTest {
     BarAuditService.Check c = check(r, "coverage");
     assertThat(c.ok()).isTrue();
     assertThat(c.count()).isZero();
-    verify(evaluation, never()).targets();
+    verify(evaluation).targetsOn(D);
   }
 
   /**
@@ -257,5 +267,49 @@ class SignalAuditServiceTest {
     assertThat(c.critical()).isTrue();
     assertThat(c.samples()).containsExactly("MSFT", "NVDA");
     assertThat(r.ok()).isFalse();
+  }
+
+  @Test
+  void 等量替换也要同时报告缺失和多余并注明近似范围() {
+    when(evaluation.scopeNote(D)).thenReturn("SP500 首次名单近似");
+    var r =
+        audit(
+            List.of(
+                evaluationRow(1, "AAA", "EVALUATED", "NO_SIGNAL"),
+                evaluationRow(2, "OLD", "EVALUATED", "NO_SIGNAL")),
+            List.of(),
+            targets(1, "AAA", 3, "BBB"));
+    assertThat(check(r, "coverage").samples()).containsExactly("BBB");
+    assertThat(check(r, "outsideScope").samples()).containsExactly("OLD");
+    assertThat(check(r, "outsideScope").critical()).isFalse();
+    assertThat(check(r, "approximateScope").critical()).isFalse();
+    assertThat(r.summary()).containsEntry("inScope", 1).containsEntry("outsideScope", 1);
+  }
+
+  @Test
+  void missingRehabFailsButLegacyEvidenceDoesNot() {
+    var legacy = evaluationRow(1, "AAPL", "EVALUATED", "NO_SIGNAL");
+    var report =
+        audit(
+            List.of(legacy, evaluationRow(2, "SNDK", "SKIPPED_REHAB_NOT_READY", null)),
+            List.of(),
+            targets(1L, "AAPL", 2L, "SNDK"));
+    assertThat(report.ok()).isFalse();
+    assertThat(check(report, "evaluationRehabReady").samples()).containsExactly("SNDK");
+    assertThat(check(report, "evaluationRehabCoverage").ok()).isTrue();
+    assertThat(report.summary().get("rehabEvidenceUnknown")).isEqualTo(1L);
+  }
+
+  @Test
+  void postMigrationNullEvidenceIsCritical() {
+    var row = mock(SignalEvaluationRow.class);
+    when(row.status()).thenReturn("EVALUATED");
+    when(row.instrumentId()).thenReturn(1L);
+    when(row.symbol()).thenReturn("SNDK");
+    when(row.evaluatedAt()).thenReturn(CLOCK.instant());
+    when(evaluations.evidenceBoundary()).thenReturn(CLOCK.instant().minusSeconds(1));
+    var report = audit(List.of(row), List.of(), targets(1L, "SNDK"));
+    assertThat(check(report, "evaluationRehabCoverage").ok()).isFalse();
+    assertThat(report.summary().get("rehabEvidenceUnknown")).isEqualTo(0L);
   }
 }

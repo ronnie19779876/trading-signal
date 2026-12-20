@@ -35,6 +35,10 @@ public class SettledCutoff {
     this.clock = clock;
   }
 
+  public java.time.Instant rehabBoundary(LocalDate date) {
+    return date.atTime(SnapshotWindow.OPENS).atZone(zone).toInstant();
+  }
+
   public LocalDate current() {
     ZonedDateTime now = ZonedDateTime.now(clock.withZone(zone));
     LocalDate today = now.toLocalDate();

@@ -91,7 +91,8 @@ public class JobRunRepository {
    */
   public long record(String job, String trigger, String status, String summary) {
     return jdbc.queryForObject(
-        "INSERT INTO job_run (job, trigger, status, finished_at, summary) VALUES (?, ?, ?, now(), ?) RETURNING id",
+        "INSERT INTO job_run (job, trigger, status, finished_at, summary) VALUES (?, ?, ?, now(),"
+            + " ?) RETURNING id",
         Long.class,
         job,
         trigger,
@@ -112,7 +113,8 @@ public class JobRunRepository {
   public boolean succeededSince(String job, java.time.Instant since) {
     Integer n =
         jdbc.queryForObject(
-            "SELECT count(*) FROM job_run WHERE job = ? AND started_at >= ? AND status IN ('OK', 'PARTIAL')",
+            "SELECT count(*) FROM job_run WHERE job = ? AND started_at >= ? AND status IN ('OK',"
+                + " 'PARTIAL')",
             Integer.class,
             job,
             java.sql.Timestamp.from(since));
@@ -127,6 +129,24 @@ public class JobRunRepository {
    */
   public int failStale() {
     return jdbc.update(
-        "UPDATE job_run SET status = 'FAILED', finished_at = now(), summary = COALESCE(summary, '') || '（进程重启，作业未完成）' WHERE status = 'RUNNING'");
+        "UPDATE job_run SET status = 'FAILED', finished_at = now(), summary = COALESCE(summary, '')"
+            + " || '（进程重启，作业未完成）' WHERE status = 'RUNNING'");
+  }
+
+  public List<JobRunRow> during(String job, java.time.Instant from, java.time.Instant until) {
+    return jdbc.query(
+        "SELECT * FROM job_run WHERE job=? AND started_at>=? AND started_at<? ORDER BY started_at",
+        MAPPER,
+        job,
+        java.sql.Timestamp.from(from),
+        java.sql.Timestamp.from(until));
+  }
+
+  public long rehabSkips(java.time.LocalDate day) {
+    return jdbc.queryForObject(
+        "SELECT count(*) FROM signal_evaluation WHERE trade_date=? AND"
+            + " status='SKIPPED_REHAB_NOT_READY'",
+        Long.class,
+        java.sql.Date.valueOf(day));
   }
 }

@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
 import org.jdkxx.trader.core.marketdata.audit.BarAuditService;
+import org.jdkxx.trader.core.marketdata.bars.DeepBackfillService;
 import org.jdkxx.trader.core.marketdata.jobs.JobService;
 import org.jdkxx.trader.domain.selection.SelectionModel;
 import org.jdkxx.trader.storage.marketdata.InstrumentRow;
@@ -19,6 +20,7 @@ import org.jdkxx.trader.storage.selection.SimTradeRow;
  */
 public class SelectionFacade {
 
+  private final DeepBackfillService deep;
   private final JobService jobs;
   private final SelectionTargets targets;
   private final SelectionBackfillService backfill;
@@ -40,7 +42,9 @@ public class SelectionFacade {
       SelectionDailyService daily,
       SelectionAuditService audit,
       SelectionScoreRepository scores,
-      SelectionSimService sim) {
+      SelectionSimService sim,
+      DeepBackfillService deep) {
+    this.deep = deep;
     this.jobs = jobs;
     this.targets = targets;
     this.backfill = backfill;
@@ -136,8 +140,8 @@ public class SelectionFacade {
     return sim.preview(symbol);
   }
 
-  public SimTradeRow simAdd(String symbol) {
-    return sim.add(symbol);
+  public SimTradeRow simAdd(String symbol, String setupFingerprint) {
+    return sim.add(symbol, setupFingerprint);
   }
 
   public SimTradeRow simClose(long id, String note) {
@@ -182,5 +186,29 @@ public class SelectionFacade {
 
   private LocalDate cutoff() {
     return audit.cutoff();
+  }
+
+  long catchUp(LocalDate date, boolean scored, java.time.Clock clock) {
+    return jobs.submit(
+        scored ? SelectionJobs.SIM_UPDATE : SelectionJobs.DAILY,
+        "CATCHUP",
+        original -> {
+          var ctx =
+              new org.jdkxx.trader.core.marketdata.jobs.JobWindow(
+                  original, clock, date.atTime(23, 20).atZone(clock.getZone()).toInstant());
+          if (ctx.cancelled()) {
+            ctx.partial("已过选股窗口");
+            return "未执行";
+          }
+          boolean ready =
+              scores.latestDate(SelectionModel.VERSION).filter(date::equals).isPresent();
+          if (ready && !sim.stale(date)) return "执行前复核，评分及模拟交易已齐";
+          deep.retryMissing(sim.issues(date), ctx);
+          if (ctx.cancelled()) {
+            ctx.partial("选股补偿取消或到期");
+            return "未完成";
+          }
+          return ready ? "仅模拟 " + sim.repair(date, ctx) : "评分及模拟 " + daily.daily(date, ctx);
+        });
   }
 }

@@ -65,10 +65,11 @@ public class IndexConstituentRepository {
   public List<ConstituentRow> validOn(LocalDate d) {
     return jdbc.query(
         """
-                SELECT * FROM index_constituent c
-                WHERE (since <= ?
-                       OR since = (SELECT min(m.since) FROM index_constituent m WHERE m.index_code = c.index_code))
-                  AND (until IS NULL OR until > ?)""",
+        SELECT * FROM index_constituent c
+        WHERE (since <= ?
+               OR since = (SELECT min(m.since) FROM index_constituent m WHERE m.index_code = c.index_code))
+          AND (until IS NULL OR until > ?)\
+        """,
         MAPPER,
         Date.valueOf(d),
         Date.valueOf(d));
@@ -94,10 +95,11 @@ public class IndexConstituentRepository {
       String source) {
     jdbc.update(
         """
-                INSERT INTO index_constituent (index_code, instrument_id, sector, sub_industry, classification, since, source)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (index_code, instrument_id, since) DO UPDATE SET sector = EXCLUDED.sector,
-                       sub_industry = EXCLUDED.sub_industry, until = NULL, source = EXCLUDED.source""",
+        INSERT INTO index_constituent (index_code, instrument_id, sector, sub_industry, classification, since, source)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (index_code, instrument_id, since) DO UPDATE SET sector = EXCLUDED.sector,
+               sub_industry = EXCLUDED.sub_industry, until = NULL, source = EXCLUDED.source\
+        """,
         index.name(),
         instrumentId,
         sector,
@@ -109,7 +111,8 @@ public class IndexConstituentRepository {
 
   public void updateSector(IndexCode index, long instrumentId, String sector, String subIndustry) {
     jdbc.update(
-        "UPDATE index_constituent SET sector = ?, sub_industry = ? WHERE index_code = ? AND instrument_id = ? AND until IS NULL",
+        "UPDATE index_constituent SET sector = ?, sub_industry = ? WHERE index_code = ? AND"
+            + " instrument_id = ? AND until IS NULL",
         sector,
         subIndustry,
         index.name(),
@@ -119,9 +122,19 @@ public class IndexConstituentRepository {
   /** Ends the current membership; the row is kept as history. */
   public void close(IndexCode index, long instrumentId, LocalDate until) {
     jdbc.update(
-        "UPDATE index_constituent SET until = ? WHERE index_code = ? AND instrument_id = ? AND until IS NULL",
+        "UPDATE index_constituent SET until = ? WHERE index_code = ? AND instrument_id = ? AND"
+            + " until IS NULL",
         Date.valueOf(until),
         index.name(),
         instrumentId);
+  }
+
+  /** Indexes for which validOn extends the first recorded batch backwards. */
+  public List<String> approximatedOn(LocalDate date) {
+    return jdbc.queryForList(
+        "SELECT index_code FROM index_constituent GROUP BY index_code HAVING min(since) > ? ORDER"
+            + " BY index_code",
+        String.class,
+        Date.valueOf(date));
   }
 }

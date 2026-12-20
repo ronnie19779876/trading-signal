@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import java.time.LocalDate;
 import java.util.List;
 import org.jdkxx.trader.core.marketdata.InstrumentDirectory;
+import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.storage.marketdata.DailyBarRepository;
 import org.jdkxx.trader.storage.marketdata.RehabFactorRepository;
 import org.jdkxx.trader.storage.marketdata.TradingDayRepository;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.Test;
 class SignalLedgerServiceTest {
 
   private final EntrySignalRepository signals = mock(EntrySignalRepository.class);
+  private final RehabReadiness readiness = mock(RehabReadiness.class);
   private final SignalTrackRepository tracks = mock(SignalTrackRepository.class);
   private final InstrumentDirectory directory = mock(InstrumentDirectory.class);
   private final DailyBarRepository bars = mock(DailyBarRepository.class);
@@ -40,7 +42,7 @@ class SignalLedgerServiceTest {
   private final TradingDayRepository days = mock(TradingDayRepository.class);
 
   private SignalLedgerService service() {
-    return new SignalLedgerService(signals, tracks, directory, bars, rehabs, days);
+    return new SignalLedgerService(signals, tracks, directory, bars, rehabs, days, readiness);
   }
 
   private static SignalTrackRow track(long signalId, LocalDate updatedThrough) {
@@ -83,7 +85,7 @@ class SignalLedgerServiceTest {
     SignalLedgerService.Summary s = service().update(LocalDate.of(2026, 9, 17));
 
     assertThat(s.updated()).isZero();
-    verify(tracks, never()).update(any());
+    verify(tracks, never()).updateVariants(any());
     verify(signals, never()).find(org.mockito.ArgumentMatchers.anyLong());
     verify(bars, never()).find(any(), org.mockito.ArgumentMatchers.anyLong(), any(), any());
   }
@@ -121,7 +123,7 @@ class SignalLedgerServiceTest {
     when(tracks.unfinished()).thenReturn(List.of(track(1, LocalDate.of(2026, 9, 17))));
 
     assertThat(service().update(LocalDate.of(2026, 9, 17)).updated()).isZero();
-    verify(tracks, never()).update(any());
+    verify(tracks, never()).updateVariants(any());
   }
 
   // ------------------------------------------------------------------ current price and unrealized
@@ -290,5 +292,28 @@ class SignalLedgerServiceTest {
     assertThat(base.unrealizedR().doubleValue()).isCloseTo(0.8, within(1e-6));
     assertThat(wide.unrealizedR().doubleValue()).isCloseTo(0.64, within(1e-6));
     assertThat(base.unrealizedR()).isNotEqualByComparingTo(wide.unrealizedR());
+  }
+
+  @Test
+  void 复权未就绪时同一信号所有变体都等待() {
+    var d = LocalDate.of(2026, 8, 5);
+    when(tracks.unfinished())
+        .thenReturn(List.of(trackWithStop("BASE", 95), trackWithStop("STOP_2_5", 94)));
+    when(signals.find(1L)).thenReturn(java.util.Optional.of(sig(d.minusDays(1), 100)));
+    when(readiness.issues(any(), any()))
+        .thenReturn(java.util.Map.of(1L, new RehabReadiness.Issue("X", true)));
+    var summary = service().update(d);
+    assertThat(summary.waiting()).isOne();
+    assertThat(summary.updated()).isZero();
+    verify(tracks, never()).updateVariants(any());
+  }
+
+  @Test
+  void 当天新信号没有待计算的开盘不报失败() {
+    var d = LocalDate.of(2026, 8, 5);
+    when(tracks.unfinished()).thenReturn(List.of(track(1, null)));
+    when(signals.find(1L)).thenReturn(java.util.Optional.of(sig(d, 100)));
+    assertThat(service().update(d)).isEqualTo(new SignalLedgerService.Summary(0, 0, 0, 0));
+    verify(tracks, never()).updateVariants(any());
   }
 }

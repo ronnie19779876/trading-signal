@@ -60,7 +60,16 @@ public class ScheduledSubmitter implements AutoCloseable {
    *     it came from (found in the 2026-09-25 full-project review).
    */
   public void submit(String what, String job, String trigger, LongSupplier action) {
-    attempt(what, job, trigger, action, 0);
+    submitWhile(what, job, trigger, action, () -> true);
+  }
+
+  public void submitWhile(
+      String what,
+      String job,
+      String trigger,
+      LongSupplier action,
+      java.util.function.BooleanSupplier allowed) {
+    attempt(what, job, trigger, action, 0, allowed);
   }
 
   /**
@@ -68,7 +77,17 @@ public class ScheduledSubmitter implements AutoCloseable {
    * {@code tried} is the number of failed attempts so far, so the first call runs with 0 and the
    * last with RETRY_TIMES − 1.
    */
-  private void attempt(String what, String job, String trigger, LongSupplier action, int tried) {
+  private void attempt(
+      String what,
+      String job,
+      String trigger,
+      LongSupplier action,
+      int tried,
+      java.util.function.BooleanSupplier allowed) {
+    if (!allowed.getAsBoolean()) {
+      record(job, trigger, "已过提交窗口");
+      return;
+    }
     try {
       long id = action.getAsLong();
       log.info("定时触发{}，作业 #{}{}", what, id, tried > 0 ? "（第 " + (tried + 1) + " 次尝试）" : "");
@@ -88,7 +107,7 @@ public class ScheduledSubmitter implements AutoCloseable {
           reason);
       try {
         retries.schedule(
-            () -> attempt(what, job, trigger, action, tried + 1),
+            () -> attempt(what, job, trigger, action, tried + 1, allowed),
             retryEvery.toMillis(),
             TimeUnit.MILLISECONDS);
       } catch (RuntimeException scheduleFailed) {

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.jdkxx.trader.core.marketdata.MarketDataProperties;
+import org.jdkxx.trader.core.marketdata.PaperTradeScope;
 import org.jdkxx.trader.core.marketdata.SnapshotWindow;
 import org.jdkxx.trader.core.marketdata.jobs.JobContext;
 import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
@@ -25,7 +26,7 @@ import org.slf4j.LoggerFactory;
 /**
  * Daily increment: refresh the trading calendar → count each instrument's missing trading days →
  * fill them through the subscription rotation (gap + overlap bars, idempotent overwrite) → refresh
- * price-adjustment factors for the pool and holdings (plus a capped slice of the universe).
+ * price-adjustment factors for the pool, holdings and open paper trades, plus a capped slice.
  *
  * <p>Two things keep intraday prices out of the database: the rotation drops bars later than the
  * {@link SettledCutoff}, and "latest date" here only counts rows written after their close settled
@@ -49,6 +50,7 @@ public class DailyIncrementService {
   private final UniverseScope scope;
   private final RotationRefresher rotation;
   private final DeepBackfillService deep;
+  private final PaperTradeScope paper;
   private final Clock clock;
   private final ZoneId zone;
 
@@ -60,7 +62,9 @@ public class DailyIncrementService {
       UniverseScope scope,
       RotationRefresher rotation,
       DeepBackfillService deep,
-      Clock clock) {
+      Clock clock,
+      PaperTradeScope paper) {
+    this.paper = paper;
     this.props = props;
     this.gateway = gateway;
     this.tradingDays = tradingDays;
@@ -96,6 +100,8 @@ public class DailyIncrementService {
         props.refresh().universeIncrement()
             ? union(scope.universe(), scope.poolAndHoldings())
             : scope.poolAndHoldings();
+    List<InstrumentRow> active = paper.active(ctx);
+    targets = union(targets, active);
     Map<Long, Integer> plan = new LinkedHashMap<>();
     for (InstrumentRow r : targets) {
       plan.put(r.id(), countFor(latest.get(r.id()), expected, calendar));
@@ -105,8 +111,8 @@ public class DailyIncrementService {
     RotationRefresher.Result r =
         rotation.refresh(targets, row -> plan.getOrDefault(row.id(), 0), "增量", ctx);
 
-    ctx.progress("刷新复权因子（池/持仓每日，全量每周）");
-    String rehab = deep.refreshRehab(false, ctx);
+    ctx.progress("刷新复权因子（含池、持仓及活跃纸面交易）");
+    String rehab = deep.refreshRehab(false, ctx, active);
     return "增量到 "
         + expected
         + "：目标 "

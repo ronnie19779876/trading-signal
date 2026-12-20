@@ -36,14 +36,6 @@ import org.jdkxx.trader.domain.RehabFactor;
  */
 public final class StructuralAdjustment {
 
-  private static final long STRUCTURAL =
-      RehabFactor.ACT_SPLIT
-          | RehabFactor.ACT_JOIN
-          | RehabFactor.ACT_BONUS
-          | RehabFactor.ACT_TRANSFER
-          | RehabFactor.ACT_SPIN_OFF
-          | RehabFactor.ACT_SP_DIVIDEND;
-
   private StructuralAdjustment() {}
 
   /**
@@ -69,7 +61,7 @@ public final class StructuralAdjustment {
       // block evaluation
       if (!f.exDate().isAfter(earliest)
           || f.exDate().isAfter(asOf)
-          || (f.companyActFlag() & STRUCTURAL) == 0) {
+          || (f.companyActFlag() & RehabFactor.STRUCTURAL) == 0) {
         continue;
       }
       if (f.has(RehabFactor.ACT_TRANSFER)) {
