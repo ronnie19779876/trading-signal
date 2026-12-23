@@ -22,7 +22,32 @@ public record PositionPrice(
     Instant receivedAt,
     BigDecimal last,
     BigDecimal priorClose,
-    boolean delayed) {
+    boolean delayed,
+    Instant lastReceivedAt,
+    Instant lastTradeAt,
+    Instant closeReceivedAt,
+    Integer marketDataType,
+    Instant closeChangedAt) {
+  public PositionPrice(
+      Broker broker,
+      String brokerRef,
+      Instant receivedAt,
+      BigDecimal last,
+      BigDecimal priorClose,
+      boolean delayed) {
+    this(
+        broker,
+        brokerRef,
+        receivedAt,
+        last,
+        priorClose,
+        delayed,
+        last == null ? null : receivedAt,
+        null,
+        priorClose == null ? null : receivedAt,
+        delayed ? 3 : 1,
+        null);
+  }
 
   public PositionPrice {
     Objects.requireNonNull(broker, "broker");

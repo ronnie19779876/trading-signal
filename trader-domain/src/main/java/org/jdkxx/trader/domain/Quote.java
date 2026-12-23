@@ -40,7 +40,62 @@ public record Quote(
     SessionQuote overnight,
     Instant quoteTime,
     Instant receivedAt,
-    boolean suspended) {
+    boolean suspended,
+    String marketState,
+    PriceStatus priceStatus,
+    java.time.LocalDate sessionTradeDate,
+    Long sessionVolume,
+    Instant confirmedAt) {
+  public Quote(
+      Instrument instrument,
+      MarketSession session,
+      BigDecimal price,
+      BigDecimal change,
+      BigDecimal changeRate,
+      BigDecimal open,
+      BigDecimal high,
+      BigDecimal low,
+      BigDecimal rthPrice,
+      BigDecimal lastClose,
+      BigDecimal referenceClose,
+      long volume,
+      BigDecimal turnover,
+      SessionQuote preMarket,
+      SessionQuote afterMarket,
+      SessionQuote overnight,
+      Instant quoteTime,
+      Instant receivedAt,
+      boolean suspended) {
+    this(
+        instrument,
+        session,
+        price,
+        change,
+        changeRate,
+        open,
+        high,
+        low,
+        rthPrice,
+        lastClose,
+        referenceClose,
+        volume,
+        turnover,
+        preMarket,
+        afterMarket,
+        overnight,
+        quoteTime,
+        receivedAt,
+        suspended,
+        null,
+        PriceStatus.UNCONFIRMED,
+        null,
+        null,
+        null);
+  }
+
+  public Broker getSource() {
+    return Broker.FUTU;
+  }
 
   public Quote {
     Objects.requireNonNull(instrument, "instrument");

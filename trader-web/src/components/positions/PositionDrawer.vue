@@ -5,7 +5,7 @@ import { chartTheme, type ChartPriceLine } from '../chart'
 import { getBars, type DailyBar, type InstrumentView } from '../../api/marketdata'
 import { fundamentalsApi, type FinancialReport, type FundamentalsOverview } from '../../api/fundamentals'
 import { sectorCn } from '../../lib/sector'
-import { big, daysAgoEt, errMsg, isoEt, money, negative, num, numMax, signed, timeEt, trend } from '../../lib/format'
+import { big, daysAgoEt, errMsg, isoEt, money, negative, num, numMax, signed, trend } from '../../lib/format'
 
 /**
  * Detail drawer for one position: header figures (refreshed together with the list), one year of daily bars with
@@ -24,7 +24,8 @@ export interface PositionRow {
   change: number | null
   changePct: number | null
   priceAt: string | null
-  priceDelayed: boolean
+  priceLabel: string
+  priceHint: string
   marketValue: number | null
   dailyPnl: number | null
   unrealizedPnl: number | null
@@ -179,7 +180,7 @@ const title = computed(() => {
         <template v-if="source === 'LIVE'">
           <span class="num" :class="trend(row.change)">{{ row.change === null ? '—' : (row.change > 0 ? '+' : '') + num(row.change) }}</span>
           <span class="num" :class="trend(row.changePct)">{{ row.changePct === null ? '—' : (row.changePct > 0 ? '+' : '') + num(row.changePct) + '%' }}</span>
-          <span class="muted">盈透行情 · {{ timeEt(row.priceAt) }} ET<template v-if="row.priceDelayed">（延迟行情）</template></span>
+          <span class="muted">{{ row.priceHint }}</span>
         </template>
         <span v-else class="muted">收盘快照价</span>
       </div>

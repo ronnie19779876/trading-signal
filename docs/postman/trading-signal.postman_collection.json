@@ -1653,6 +1653,48 @@
       "name": "实时报价（第 2 期·步骤 2）",
       "item": [
         {
+          "name": "美股交易时段",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Trader-Client",
+                "value": "postman"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/market/session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "market",
+                "session"
+              ]
+            },
+            "description": "美东日历、交易日、交易所与券商计划窗口。具体报价可用性看 priceStatus。"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"美东交易日历\", () => { pm.expect(body.zone).to.eql(\"America/New_York\"); pm.expect(body.calendarReady).to.be.a(\"boolean\"); pm.expect(body.nextTransition).to.be.a(\"string\"); });"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
           "name": "订阅状态",
           "request": {
             "method": "GET",
@@ -1677,7 +1719,7 @@
                 "status"
               ]
             },
-            "description": "期望/已订数量、额度、推送统计、SSE 客户端数。"
+            "description": "期望/已订数量、额度、推送统计、priceStatuses 分布、SSE 客户端数。重连或清缓存时 SSE reset 后接收新集合。"
           },
           "event": [
             {
@@ -1760,7 +1802,7 @@
                 "quotes"
               ]
             },
-            "description": "缓存里的最新报价（有效价按时段取）。"
+            "description": "富途时段有效价、sessionVolume、priceStatus 和基准。待确认时不计算涨跌。"
           },
           "event": [
             {
@@ -1771,8 +1813,8 @@
                   "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
                   "const body = pm.response.json();",
                   "pm.test(\"是数组\", () => pm.expect(body).to.be.an(\"array\"));",
-                  "body.forEach(q => pm.test(`${q.instrument.symbol} 时段合法`, () => pm.expect(q.session).to.be.oneOf([\"PRE\",\"RTH\",\"AFTER\",\"OVERNIGHT\",\"CLOSED\"])));",
-                  "body.forEach(q => pm.test(`${q.instrument.symbol} 参考价与时段一致`, () => pm.expect(q.referenceClose).to.eql([\"PRE\",\"AFTER\",\"OVERNIGHT\"].includes(q.session) ? q.rthPrice : q.lastClose)));"
+                  "body.forEach(q => pm.test(`${q.instrument.symbol} 时段合法`, () => pm.expect(q.session).to.be.oneOf([\"PRE\",\"RTH\",\"AFTER\",\"OVERNIGHT\",\"CLOSED\",\"UNKNOWN\"])));",
+                  "body.filter(q => q.change != null).forEach(q => pm.test(`${q.instrument.symbol} 参考价与时段一致`, () => pm.expect(q.referenceClose).to.eql([\"PRE\",\"AFTER\",\"OVERNIGHT\"].includes(q.session) && !(q.session === \"AFTER\" && q.priceStatus === \"NO_TRADE\") ? q.rthPrice : q.lastClose)));"
                 ]
               }
             }
@@ -1804,7 +1846,7 @@
                 "{{symbol}}"
               ]
             },
-            "description": "未订阅或未收到推送 → 404。"
+            "description": "同全部报价的单条结构，未订阅或未收到推送 → 404。"
           },
           "event": [
             {
@@ -4018,7 +4060,7 @@
                 "live"
               ]
             },
-            "description": "盈透常驻订阅的资金、盈亏、持仓与行情最新价，只读内存，全是盈透原值不做折算。第一次读发起订阅（status=WARMING，约 2 秒到齐），5 分钟没人读自动退订。money 为账户汇总（约 3 分钟一推），含 accruedInterest 应计利息（3.1.3 起）；pnl 还没有有效推送时为 null；positions[].last 为盈透行情最新价。网关未启用 / 未连接时 status=UNAVAILABLE。"
+            "description": "盈透常驻订阅的资金、盈亏、持仓与行情最新价，只读内存，全是盈透原值不做折算。第一次读发起订阅（status=WARMING，约 2 秒到齐），5 分钟没人读自动退订。money 为账户汇总（约 3 分钟一推），含 accruedInterest 应计利息（3.1.3 起）；pnl 还没有有效推送时为 null；positions[].last 为盈透行情最新价。priceStatus、priceSession 和 referenceReady 标示可信度，缺基准时不计算涨跌。网关未启用 / 未连接时 status=UNAVAILABLE。"
           },
           "event": [
             {

@@ -155,6 +155,8 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 - `money`：盈透账户汇总——`netLiquidation`（净值）、`totalCash`、`availableFunds`、`buyingPower`、`excessLiquidity`、`grossPositionValue`、`stockMarketValue`、`accruedDividend`、`accruedInterest`（应计利息，3.1.3 起）、`updatedAt`。**约 3 分钟才推一次**（实测），可能比盈透 App 晚几分钟。
 - `pnl`：盈透账户盈亏 `daily`（当日）、`unrealized`（浮动）、`realized`（当日已实现）、`updatedAt`；按变化秒级推送，盘前盘后盈透用扩展时段价重算。**还没收到有效推送时整个为 null**（首条推送不对、被丢弃；10 秒没有有效值网关会重订，最多 3 次）。核对口径（3.4.6）：当天没有平仓时与逐只当日之和比，有平仓时与逐只浮盈之和比。
 - `positions[]`：`symbol`（类别股已换成点，如 `BRK.B`）、`conId`、`securityType`、`quantity`、`averageCost`；`last` / `lastAt` / `lastDelayed` 为盈透行情最新价（与 App「最新价」同源，行情未到时为 null，`lastDelayed=true` 表示降级成延迟行情）；`priorClose` 为行情前收（与 App「PRIOR CLOSE」同值）；
+  3.5.4 增加 `priceStatus`、`marketDataType`（1 实时、2 冻结、3 延迟、4 延迟冻结）、`priceSession`、`referenceReady`。
+  `lastAt` 与 `lastReceivedAt` 只记录 LAST 接收时间，`lastTradeAt` 来自盈透成交时间，`closeReceivedAt` 为 CLOSE 接收时间，`pnlReceivedAt` 为逐只盈亏接收时间。缺少时段或前收证据时保留原值，`change/changePct` 返回 null。
   与 App 同口径的派生项（3.0.4）：`change` = last − priorClose、`changePct`、`costBasis` = averageCost × quantity（App 的 Cost Basis）、`portfolioPct` = marketValue ÷ money.netLiquidation × 100（App 的 % of Portfolio），缺输入时为 null，均两位小数；
   `marketValue`、`dailyPnl`、`updatedAt` 来自盈透逐只盈亏；**`averageCost`（及 `costBasis`）与 `unrealizedPnl` 在生产实例取盈透账户更新推送**（3.4.6，与 App 同源，约 3 分钟一批；
   加仓当天持仓接口与逐只盈亏会按加仓前的成本给，见 ARCHITECTURE §20.8），数量与持仓不一致或推送没到时退回持仓接口 / 逐只盈亏的原值；开发实例始终用后者。盈透的市值按它自己的估值价算，**不一定等于 last × quantity**（实测 GOOG 估值 344.41、最新价 346.08）。
@@ -286,19 +288,23 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 
 报价里有三个价格字段，别混用：`price` 是按时段取的有效价，`rthPrice` 是常规时段价（盘前盘后冻结在上个收盘），
 `lastClose` 是券商给的"昨收"。**盘前盘后 `lastClose` 不随时段推进**，仍是上一个常规时段的前收，
-拿它算涨跌会与 `changeRate` 对不上；要展示基准价用 `referenceClose`（常规时段等于 `lastClose`，盘前盘后等于 `rthPrice`；3.5.2 起盘前 / 夜盘还没有成交时等于冻结的 `curPrice`、涨跌为 0，与券商一致）。
+展示基准用 `referenceClose`。常规时段按 `lastClose`，扩展时段按最近常规收盘 `rthPrice`。夜盘价量明确为零且收盘日匹配时显示无成交，涨跌为零。夜盘缺子结构、时段证据不足或基准冲突时涨跌为空。盘前、盘后无成交且收盘日匹配时延续原规则，盘前涨跌为零，盘后保留常规收盘相对昨收的涨跌。
+
+`GET /api/market/session`（3.5.4）返回美东时区 `zone`、`serverTime`、`marketDate`、`session`、`sessionTradeDate`、`lastRegularTradeDate`、`lastRegularClose`、`nextRegularOpen`、`nextTransition`、`halfDay`、`calendarReady`、`exchangeSession`、`futuSession`、`ibkrSession`、`sessionStart`、`ibkrStart`。时间为绝对时刻，日期按美东。夜盘归入相邻的下一交易日，半日标志随该交易日。日历不可用返回 UNKNOWN。盈透 WEEKEND 仅是观察窗口。
+
+报价的 `source` 为 FUTU，`marketState` 是富途原始状态，`sessionTradeDate` 为时段归属日，`sessionVolume` 与常规量 `volume` 分开。推送接收时间 `receivedAt`、基础报价时间 `quoteTime`、有效性确认时间 `confirmedAt` 含义不同。两家共用 `priceStatus` 枚举 LIVE、NO_TRADE、UNCONFIRMED、STALE、SUSPENDED、UNAVAILABLE、DELAYED、FROZEN、DELAYED_FROZEN。
 
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/quotes` | 缓存里的全部最新报价 |
 | `GET /api/quotes/{symbol}` | 单个；未订阅或尚未收到推送 → 404 |
-| `GET /api/quotes/stream` | SSE：`event: quotes`（数组，只含上一帧后变过的）每秒最多一帧；`event: status` 每 15 秒；连接 30 分钟超时，客户端自动重连 |
-| `GET /api/quotes/status` | enabled / paused / desired / subscribed / deferredUnsubscribe / quota（usedQuota、remainQuota、byType）/ cached / totalPushes / pushesLastMinute / lastPushAt / streamClients / lastError |
+| `GET /api/quotes/stream` | SSE：`event: quotes`（数组，只含上一帧后变过的）每秒最多一帧；`event: status` 每 15 秒；移除报价触发 `event: reset`，清空旧集合后接收剩余全量，空集合不再发 quotes。连接 30 分钟超时，客户端自动重连 |
+| `GET /api/quotes/status` | enabled / paused / desired / subscribed / deferredUnsubscribe / quota（usedQuota、remainQuota、byType）/ cached / totalPushes / pushesLastMinute / lastPushAt / streamClients / priceStatuses（按状态计数）/ lastError |
 | `GET /api/quotes/subscriptions` | 轻量的订阅集合状态：desired / subscribed / paused（不含额度与推送统计，那些看 `/status`） |
 | `POST /api/quotes/subscriptions/reconcile` | 对账：期望 = 池 ∪ 持仓；返回 desired / subscribed / added / removed / deferred / error |
 | `POST /api/quotes/subscriptions/pause` / `resume` | 暂停（反订阅全部、清缓存）/ 恢复 |
 
-报价字段：`instrument, session(PRE|RTH|AFTER|OVERNIGHT|CLOSED), price, change, changeRate(百分数), open, high, low, rthPrice, lastClose, volume, turnover, preMarket{price,change,changeRate,volume}, afterMarket{…}, overnight{…}, quoteTime, receivedAt, suspended`。`price/change/changeRate` 是按时段取的有效价。
+报价字段：`instrument, session(PRE|RTH|AFTER|OVERNIGHT|CLOSED|UNKNOWN), price, change, changeRate(百分数), open, high, low, rthPrice, lastClose, volume, turnover, preMarket{price,change,changeRate,volume}, afterMarket{…}, overnight{…}, quoteTime, receivedAt, suspended`。`price/change/changeRate` 是按时段取的有效价。
 
 ## Actuator
 

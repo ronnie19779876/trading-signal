@@ -145,4 +145,38 @@ const env = computed(() => app.info?.environment ?? null)
   padding: 16px var(--tr-gutter) 32px;
   box-sizing: border-box;
 }
+@media (max-width: 1240px) {
+  .shell__header {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding-block: 6px;
+  }
+  .shell__nav {
+    order: 2;
+    flex: 1 0 100%;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .shell__nav a { white-space: nowrap; }
+}
+@media (max-width: 760px) {
+  .shell { --tr-gutter: 10px; }
+  .shell__header { gap: 4px 6px; }
+  .shell__header :deep(.clock) {
+    order: 1;
+    flex: 1 0 100%;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .shell__nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    text-align: center;
+  }
+  .shell__nav a { padding: 4px 0; }
+  .shell__job { max-width: 35vw; }
+  .shell__job :deep(.el-tag__content) { overflow: hidden; text-overflow: ellipsis; }
+  .shell__main { padding-top: 10px; }
+}
 </style>

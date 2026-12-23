@@ -27,6 +27,11 @@ public final class FutuQuotes {
   private FutuQuotes() {}
 
   public static Quote toQuote(QotCommon.BasicQot q, MarketSession session, Instant receivedAt) {
+    return toQuote(q, session, receivedAt, null);
+  }
+
+  public static Quote toQuote(
+      QotCommon.BasicQot q, MarketSession session, Instant receivedAt, String marketState) {
     Instrument instrument =
         new Instrument(
             FutuSecurities.market(q.getSecurity().getMarket()), q.getSecurity().getCode());
@@ -47,7 +52,7 @@ public final class FutuQuotes {
         switch (session) {
           case PRE -> pre;
           case AFTER -> after;
-          case OVERNIGHT -> overnight != null ? overnight : after;
+          case OVERNIGHT -> overnight;
           default -> null;
         };
     // Reference price: in the regular session it is the broker's "previous close". In pre-market,
@@ -90,7 +95,12 @@ public final class FutuQuotes {
         overnight,
         quoteTime(q),
         receivedAt,
-        q.getIsSuspended());
+        q.getIsSuspended(),
+        marketState,
+        org.jdkxx.trader.domain.PriceStatus.UNCONFIRMED,
+        null,
+        null,
+        null);
   }
 
   static Quote.SessionQuote session(QotCommon.PreAfterMarketData d) {
@@ -138,11 +148,12 @@ public final class FutuQuotes {
         case "AfterHoursBegin" -> {
           return MarketSession.AFTER;
         }
-        case "NightOpen" -> {
+        case "NightOpen", "OVERNIGHT", "OVERNIGHT_BEGIN" -> {
           return MarketSession.OVERNIGHT;
         }
         case "AfterHoursEnd",
             "NightEnd",
+            "OVERNIGHT_END",
             "Closed",
             "Auction",
             "WaitingOpen",
@@ -158,11 +169,15 @@ public final class FutuQuotes {
   }
 
   /**
-   * Clock fallback: weekdays only, pre-market 04:00-09:30, regular 09:30-16:00, after-hours
-   * 16:00-20:00 (US/Eastern); exchange holidays are not known here.
+   * Clock hint only; US overnight Sunday through Thursday 20:00-04:00, pre-market 04:00-09:30,
+   * regular 09:30-16:00, after-hours 16:00-20:00 (US/Eastern); exchange holidays are not known
+   * here.
    */
   static MarketSession byClock(ZonedDateTime et) {
-    if (et.getDayOfWeek().getValue() >= 6) {
+    int weekday = et.getDayOfWeek().getValue();
+    if ((et.getHour() >= 20 && (weekday == 7 || weekday <= 4))
+        || (et.getHour() < 4 && weekday <= 5)) return MarketSession.OVERNIGHT;
+    if (weekday >= 6) {
       return MarketSession.CLOSED;
     }
     LocalTime t = et.toLocalTime();

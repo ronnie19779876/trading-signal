@@ -56,7 +56,8 @@ public class QuotesController {
       long totalPushes,
       long pushesLastMinute,
       Instant lastPushAt,
-      int streamClients) {}
+      int streamClients,
+      Map<org.jdkxx.trader.domain.PriceStatus, Long> priceStatuses) {}
 
   @GetMapping
   public List<Quote> all() {
@@ -79,7 +80,11 @@ public class QuotesController {
         cache.totalPushes(),
         cache.pushesLastMinute(),
         cache.lastPushAt(),
-        stream.clientCount());
+        stream.clientCount(),
+        cache.all().stream()
+            .collect(
+                java.util.stream.Collectors.groupingBy(
+                    Quote::priceStatus, java.util.stream.Collectors.counting())));
   }
 
   @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -87,6 +92,11 @@ public class QuotesController {
     SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
     QuoteStreamService.Sink sink =
         new QuoteStreamService.Sink() {
+          @Override
+          public void reset() throws Exception {
+            emitter.send(SseEmitter.event().name("reset").data("clear"));
+          }
+
           @Override
           public void quotes(List<Quote> changed) throws Exception {
             emitter.send(

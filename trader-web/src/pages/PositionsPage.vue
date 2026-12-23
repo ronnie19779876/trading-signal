@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { holdingQuote, holdingSource } from '../lib/holdingQuote'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
@@ -53,7 +54,7 @@ const rows = computed<PositionRow[]>(() => {
         change: p.change,
         changePct: p.changePct,
         priceAt: p.lastAt,
-        priceDelayed: p.lastDelayed,
+        ...holdingQuote(p),
         marketValue: p.marketValue,
         dailyPnl: p.dailyPnl,
         unrealizedPnl: p.unrealizedPnl,
@@ -69,7 +70,7 @@ const rows = computed<PositionRow[]>(() => {
         change: null,
         changePct: null,
         priceAt: null,
-        priceDelayed: false,
+        priceLabel: '', priceHint: '',
         marketValue: p.marketValue,
         dailyPnl: null,
         unrealizedPnl: p.unrealizedPnl,
@@ -182,7 +183,7 @@ onBeforeUnmount(() => {
             <span v-else class="muted">等待盈透推送…</span>
           </div>
           <span class="panel__grow" />
-          <span class="panel__src">盈透实时 · 持仓 {{ timeEt(live?.positionsUpdatedAt) }} ET · 盈亏 {{ timeEt(live?.pnl?.updatedAt) }} ET</span>
+          <span class="panel__src" :class="{ disconnected: live?.status === 'DISCONNECTED' }">{{ holdingSource(live?.status) }} · 持仓 {{ timeEt(live?.positionsUpdatedAt) }} ET · 盈亏 {{ timeEt(live?.pnl?.updatedAt) }} ET</span>
         </template>
         <template v-else>
           <div class="summary__item">
@@ -191,7 +192,7 @@ onBeforeUnmount(() => {
           </div>
           <span class="panel__grow" />
           <span class="panel__src">
-            盈透实时暂不可用<template v-if="live?.status === 'WARMING'">（正在订阅…）</template>，显示
+            {{ holdingSource(live?.status) }}，显示
             {{ view ? view.snapshot.asOfDate + ' 收盘快照' : '—（还没有快照）' }}
           </span>
         </template>
@@ -226,7 +227,7 @@ onBeforeUnmount(() => {
               <td class="r num">{{ money(r.averageCost) }}</td>
               <td v-if="source === 'LIVE'" class="r num">{{ money(r.costBasis) }}</td>
               <td class="r num">
-                {{ num(r.price) }}<span v-if="r.priceDelayed" class="stamp">延迟</span>
+                <span :title="r.priceHint">{{ num(r.price) }}</span><span v-if="r.priceLabel" class="stamp">{{ r.priceLabel }}</span>
               </td>
               <template v-if="source === 'LIVE'">
                 <td class="r num" :class="trend(r.change)">{{ signedNum(r.change) }}</td>
@@ -258,7 +259,7 @@ onBeforeUnmount(() => {
         </table>
       </div>
       <p v-if="source === 'LIVE'" class="panel__foot">
-        最新价与前收来自盈透行情，市值、当日盈亏、浮动盈亏来自盈透逐只盈亏；涨跌 = 最新价 − 前收，成本 = 成本价 × 数量，占组合 = 市值 ÷ 净值，与盈透 App 同口径。
+        最新价与前收来自盈透行情，市值、当日盈亏、浮动盈亏来自盈透逐只盈亏；涨跌 = 最新价 − 前收，时段或基准待确认时留空，成本 = 成本价 × 数量，占组合 = 市值 ÷ 净值，与盈透 App 同口径。
         按市值从大到小，现金工具排最后。
       </p>
       <p v-else class="panel__foot">收盘价与市值是快照当晚按收盘价的估值。</p>
@@ -269,6 +270,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.disconnected { color: var(--el-color-warning); }
 .summary { display: flex; align-items: baseline; gap: 28px; flex-wrap: wrap; }
 .summary__item { display: flex; align-items: baseline; gap: 8px; }
 .summary__item label { font-size: 12px; color: var(--el-text-color-secondary); }

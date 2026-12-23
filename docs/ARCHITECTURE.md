@@ -207,7 +207,7 @@ storage → domain → common ；ai → common
 ## 12. 第 2 期·步骤 2：实时报价订阅（不落库，2026-09-03 交付）
 
 - **只订 Basic**：期望集合 = 池 ∪ 持仓（富途已解析、未退市），每只 1 个订阅额度。实测（盘前）Basic 的 curPrice/volume 冻结在上个收盘、`preMarket` 子结构实时更新；逐笔在盘前没有成交推送；盘口推送活跃但本步骤不订（额度与流量，留到下单时按需）。
-- **有效价按时段取**：`MarketSession` 由心跳拿到的 `marketUS` 判定（PreMarketBegin→PRE，Morning/Afternoon→RTH，AfterHoursBegin→AFTER，NightOpen→OVERNIGHT，其它 CLOSED），拿不到时按美东时钟；PRE/AFTER/OVERNIGHT 用对应子结构的 price/change/changeRate，RTH 与 CLOSED 用 curPrice 与昨收差。
+- **有效价按时段取**。3.5.4 起按美东交易日历判定展示时段，心跳的 `marketUS` 留作行情证据。PRE、AFTER、OVERNIGHT 只读取对应子结构，RTH 与 CLOSED 使用常规价。详见本文「3.5.4 夜盘行情」。
 - **对账**（`QuoteSubscriptionService`）：新增订阅、多余反订阅（未满 61 秒的延后到下次），触发点：富途连上（`auto-subscribe`）、重连（已订集合随连接清空后重订）、池增删（`PoolService.afterChange`）、手工；`pause()` 只反订阅满 1 分钟的（未满的延后，富途整批拒绝"订阅时间过短"），轮转前的暂停会等到全部满 1 分钟；`resume()` 重新对账。
 - **与轮转协调**：`RotationRefresher.QuotaCoordinator`——`pause-during-refresh=true`（默认）时轮转前暂停、结束恢复；否则批次 = min(配置, 剩余额度 − 预留)。
 - **缓存与推流**：`QuoteCache`（symbol → 带版本号的报价，推送总数 / 最近 60 秒计数）；`QuoteStreamService` 每秒把版本号增长过的报价合并成一帧 SSE `event: quotes`，15 秒一次 `event: status`；客户端断开自动清理；SDK 推送 → `futu-dispatch` 线程映射后交监听器，SDK 线程只做转交。
@@ -1688,3 +1688,11 @@ realized 不可用（null）  → 判断不了   → 只比浮盈（宁可少一
 财报预警部分不受影响：它报告的是已知日期的事件与历史波动幅度，不是预测方向。
 
 用户 10-30 看过验证结果后决定：**复核条件保留，作为纪律提醒**（页面与巡检照实标明「成立后并不更差」）。
+
+## 3.5.4 夜盘行情
+
+行情展示独立于结算。MarketSessionService 启动时和每分钟读取一次 FUTU 日历，回调和请求仅访问内存。美东 20:00 至次日 04:00 为券商夜盘候选窗口，交易所夜盘窗口从 21:00 起。必须紧邻交易日，周五晚不跨周末。盘前从 04:00 开始，常规 09:30 至 16:00，盘后至 20:00，半日分别为 13:00 与 17:00。前后交易日边界缺失时返回 UNKNOWN。
+
+QuoteCache 根据时段和交易日重新判定基础报价。富途 AfterHoursEnd 可能与夜盘成交并存。时段子结构没有独立成交时间，需有同一窗口内价量变化或明确的券商状态与成交证据。断线标旧，重连清空。SSE 和 REST 共用缓存，跨时段重算不增加推送计数。
+
+盈透每个行情订阅独立累积 LAST、CLOSE、成交时间和行情类型。盘外需有当前窗口成交时间，基准需观察到常规收盘后 CLOSE 变化。冷启动无法确认基准时不展示派生涨跌。周末成交只影响盈透标示，资金、市值和盈亏仍由各自推送提供。

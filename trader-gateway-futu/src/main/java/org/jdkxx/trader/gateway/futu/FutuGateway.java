@@ -485,12 +485,13 @@ public class FutuGateway
    * every reply.
    */
   private void deliverQuotes(List<QotCommon.BasicQot> list) {
-    MarketSession session = currentSession();
+    String marketState = stateFacts.get("market.US");
+    MarketSession session = FutuQuotes.session(marketState, null);
     Instant now = Instant.now();
     for (QotCommon.BasicQot q : list) {
       Quote quote;
       try {
-        quote = FutuQuotes.toQuote(q, session, now);
+        quote = FutuQuotes.toQuote(q, session, now, marketState);
       } catch (RuntimeException e) {
         log.warn("报价映射失败：{}", e.toString());
         continue;

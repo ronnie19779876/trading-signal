@@ -509,3 +509,9 @@ shanghai_port=<SSH 端口>
 | 盈透 `TWS 1100` 后自行恢复，没有 1101 日志 | 网关与盈透服务器的链路抖动，1102 恢复（数据保持）不打日志 | 偶发不用管；反复出现查服务器网络 |
 | 盈透 `2150 Invalid position trade derived value`，实时账户当日盈亏为空 | 逐只盈亏订阅（`reqPnLSingle`）被拒；2026-10-11（周日、网关 10.51）首见，**原因待定** | 开盘后复核：消失则是休市现象；持续则与网关版本有关，须在 12-15 前查清 |
 | OpenD 新机器启动后要验证码 | 新设备触发设备锁 | Telnet `req_phone_verify_code` → `input_phone_verify_code -code=<验证码>` |
+
+## 夜盘行情核对（3.5.4）
+
+核对 `GET /api/market/session` 的交易日和 calendarReady，随后比对 `GET /api/quotes/status` 的 priceStatuses、推送时间和额度。系统页悬停查看富途原始状态和确认时间。夜盘冷启动待确认时观察后续价量，避免手动反复退订。盈透持仓页悬停分别核对成交、接收和盈亏时间。实时账户接口会启动订阅。
+
+特殊安排可用外置配置 `trader.marketdata.no-overnight-dates` 指定禁用夜盘的目标交易日（逗号分隔的 YYYY-MM-DD），`trader.marketdata.after-hours-ends` 指定盘后截止（逗号分隔的 YYYY-MM-DD=HH:mm，美东时间）。重启生效。仅影响行情时段展示，不改收盘作业。

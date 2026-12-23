@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import type { LiveView } from '../../api/account'
+import { holdingSource } from '../../lib/holdingQuote'
 import { computed } from 'vue'
-import { money, num, signed, timeEt } from '../../lib/format'
+import { money, num, signed } from '../../lib/format'
 
 /**
  * Holdings, <b>matching the IBKR app</b> (checked field by field against app screenshots on 2026-09-19):
@@ -24,7 +26,8 @@ export interface HoldingRow {
   changePct: number | null
   portfolioPct: number | null
   priceAt: string | null
-  priceDelayed: boolean
+  priceLabel: string
+  priceHint: string
   marketValue: number | null
   dailyPnl: number | null
   unrealizedPnl: number | null
@@ -37,6 +40,7 @@ const props = defineProps<{
   rows: HoldingRow[]
   /** LIVE = IBKR live; SNAPSHOT = closing snapshot */
   source: 'LIVE' | 'SNAPSHOT'
+  status?: LiveView['status']
   asOf: string | null
   evalDate: string | null
   loaded: boolean
@@ -59,8 +63,8 @@ function trendOf(v: number | null): string {
   <section class="panel">
     <div class="panel__head">
       <h3>持仓标的</h3>
-      <span v-if="source === 'LIVE'" class="panel__src">盈透实时 · 全部为盈透原值</span>
-      <span v-else class="panel__src">盈透 · {{ asOf ? asOf + ' 收盘快照' : '无快照' }}（实时不可用）</span>
+      <span v-if="source === 'LIVE'" class="panel__src" :class="{ disconnected: status === 'DISCONNECTED' }">{{ holdingSource(status) }}</span>
+      <span v-else class="panel__src"> {{ holdingSource(status) }} · {{ asOf ? asOf + ' 收盘快照' : '无快照' }}</span>
       <span class="panel__grow" />
       <span v-if="rows.length" class="panel__src">{{ rows.length }} 只</span>
     </div>
@@ -90,11 +94,11 @@ function trendOf(v: number | null): string {
             <td class="r num">{{ r.quantity.toLocaleString(undefined, { maximumFractionDigits: 4 }) }}</td>
             <td class="r num">{{ money(r.averageCost) }}</td>
             <td class="r num">
-              <el-tooltip v-if="r.priceAt" :content="`盈透行情 · ${timeEt(r.priceAt)}${r.priceDelayed ? '（延迟行情）' : ''}`" placement="top">
+              <el-tooltip v-if="r.priceAt" :content="r.priceHint" placement="top">
                 <span>{{ num(r.price) }}</span>
               </el-tooltip>
               <span v-else>{{ num(r.price) }}</span>
-              <span v-if="r.priceDelayed" class="stamp">延迟</span>
+              <span v-if="r.priceLabel" class="stamp">{{ r.priceLabel }}</span>
             </td>
             <td v-if="source === 'LIVE'" class="r num" :class="trendOf(r.change)">{{ signedNum(r.change) }}</td>
             <td v-if="source === 'LIVE'" class="r num" :class="trendOf(r.changePct)">{{ r.changePct === null ? '—' : signedNum(r.changePct) + '%' }}</td>
@@ -116,6 +120,7 @@ function trendOf(v: number | null): string {
 </template>
 
 <style scoped>
+.disconnected { color: var(--el-color-warning); }
 .tag { margin-left: 6px; }
 .stamp {
   display: inline-block; margin-left: 3px; font-size: 10px; line-height: 14px; padding: 0 3px; border-radius: 3px;

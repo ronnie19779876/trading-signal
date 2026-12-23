@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { holdingQuote } from '../lib/holdingQuote'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MoneyTiles from '../components/dash/MoneyTiles.vue'
 import EquityPanel from '../components/dash/EquityPanel.vue'
 import CandidatePanel, { type CandidateRow } from '../components/dash/CandidatePanel.vue'
@@ -120,12 +121,15 @@ async function loadBars() {
 }
 
 
+let requestId = 0
 async function loadQuotes() {
+  const id = ++requestId
   try {
     const list = await getQuotes()
+    if (id !== requestId) return
     quotes.value = new Map(list.map((q) => [q.instrument.symbol, q]))
   } catch {
-    // quotes are a nice-to-have: if they cannot be loaded, show closing figures
+    if (id === requestId) quotes.value = new Map()
   }
 }
 
@@ -145,6 +149,7 @@ const candidates = computed<CandidateRow[]>(() => {
         changeRate: q ? q.changeRate : bar?.changeRate ?? null,
         live: !!q?.price,
         session: q?.session ?? null,
+        quality: q?.priceStatus ?? null,
         priceDate: bar?.tradeDate ?? null,
         evaluation: evalBySymbol.get(p.symbol) ?? null,
       }
@@ -171,7 +176,7 @@ const holdings = computed<HoldingRow[]>(() => {
       changePct: p.changePct,
       portfolioPct: p.portfolioPct,
       priceAt: p.lastAt,
-      priceDelayed: p.lastDelayed,
+      ...holdingQuote(p),
       marketValue: p.marketValue,
       dailyPnl: p.dailyPnl,
       unrealizedPnl: p.unrealizedPnl,
@@ -191,7 +196,7 @@ const holdings = computed<HoldingRow[]>(() => {
       changePct: null,
       portfolioPct: null,
       priceAt: null,
-      priceDelayed: false,
+      priceLabel: '', priceHint: '',
       marketValue: p.marketValue,
       dailyPnl: null,
       unrealizedPnl: p.unrealizedPnl,
@@ -223,13 +228,20 @@ let running = false
 function scheduleQuotes() {
   window.clearTimeout(quoteTimer)
   if (!running) return
-  const active = session.value !== 'CLOSED' && quotes.value.size > 0
+  const active = session.value !== 'CLOSED' && session.value !== 'UNKNOWN'
   quoteTimer = window.setTimeout(async () => {
     if (!running) return
     await loadQuotes()
     scheduleQuotes()
   }, active ? 5_000 : 60_000)
 }
+watch(session, (s) => {
+  if (!running) return
+  ++requestId
+  quotes.value = new Map()
+  if (s === 'UNKNOWN') scheduleQuotes()
+  else void loadQuotes().then(scheduleQuotes)
+})
 function start() {
   if (running) return
   running = true
@@ -278,7 +290,7 @@ function openCandidate(symbol: string) {
     <EquityPanel :series="series" :days="NAV_DAYS" :live-nav="liveNav" :pending="pending('净值序列')" />
     <div class="two-col">
       <CandidatePanel :rows="candidates" :eval-date="evalDate" :loaded="!pending('池')" @open="openCandidate" />
-      <HoldingsPanel :rows="holdings" :source="liveHoldings ? 'LIVE' : 'SNAPSHOT'" :as-of="view?.snapshot.asOfDate ?? null"
+      <HoldingsPanel :rows="holdings" :status="live?.status" :source="liveHoldings ? 'LIVE' : 'SNAPSHOT'" :as-of="view?.snapshot.asOfDate ?? null"
                      :eval-date="evalDate" :loaded="loaded"
                      @open="openCandidate" />
     </div>

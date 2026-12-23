@@ -51,7 +51,24 @@ class LiveAccountServiceTest {
           new BigDecimal("0.002"),
           BigDecimal.ONE);
   private final LiveAccountService service =
-      new LiveAccountService(props, null, broker, live, clock);
+      new LiveAccountService(
+          props,
+          null,
+          broker,
+          live,
+          clock,
+          () ->
+              new org.jdkxx.trader.domain.SessionClock(
+                      java.util.Map.of(
+                          java.time.LocalDate.parse("2026-09-18"),
+                          0,
+                          java.time.LocalDate.parse("2026-09-21"),
+                          0,
+                          java.time.LocalDate.parse("2026-09-22"),
+                          0),
+                      java.util.Map.of(),
+                      java.util.Set.of())
+                  .view(clock.instant()));
 
   LiveAccountServiceTest() {
     when(broker.enabled()).thenReturn(true);

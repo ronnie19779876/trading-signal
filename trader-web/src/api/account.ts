@@ -162,6 +162,14 @@ export interface LivePosition {
   lastAt: string | null
   /** true = IBKR fell back to delayed market data */
   lastDelayed: boolean
+  priceSession: import('./quotes').MarketSession
+  priceStatus: import('./quotes').PriceStatus
+  referenceReady: boolean
+  marketDataType: number | null
+  lastReceivedAt: string | null
+  lastTradeAt: string | null
+  closeReceivedAt: string | null
+  pnlReceivedAt: string | null
   /** The next three fields come from IBKR's per-position P&L */
   marketValue: number | null
   dailyPnl: number | null

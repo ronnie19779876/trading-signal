@@ -20,6 +20,7 @@ import org.jdkxx.trader.core.marketdata.fundamentals.FundamentalsQueryService;
 import org.jdkxx.trader.core.marketdata.fundamentals.ValuationSnapshotService;
 import org.jdkxx.trader.core.marketdata.jobs.CatchUpService;
 import org.jdkxx.trader.core.marketdata.jobs.JobService;
+import org.jdkxx.trader.core.marketdata.quotes.MarketSessionService;
 import org.jdkxx.trader.core.marketdata.quotes.QuoteCache;
 import org.jdkxx.trader.core.marketdata.quotes.QuoteStreamService;
 import org.jdkxx.trader.core.marketdata.quotes.QuoteSubscriptionService;
@@ -357,9 +358,19 @@ public class MarketDataConfiguration {
   // ------------------------------------------------------------------ Real-time quotes (step 2,
   // not persisted)
 
+  @Bean(destroyMethod = "close")
+  public MarketSessionService marketSessions(
+      TradingDayRepository days, org.springframework.core.env.Environment env) {
+    return new MarketSessionService(
+        days,
+        Clock.systemUTC(),
+        env.getProperty("trader.marketdata.after-hours-ends", ""),
+        env.getProperty("trader.marketdata.no-overnight-dates", ""));
+  }
+
   @Bean
-  public QuoteCache quoteCache(MarketDataGateway gateway) {
-    QuoteCache cache = new QuoteCache();
+  public QuoteCache quoteCache(MarketDataGateway gateway, MarketSessionService sessions) {
+    QuoteCache cache = new QuoteCache(sessions::current);
     gateway.addQuoteListener(cache::accept);
     return cache;
   }

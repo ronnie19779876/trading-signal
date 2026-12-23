@@ -128,14 +128,6 @@ final class IbkrLiveAccount {
   private Sub pnlSub;
   private final Map<String, Sub> singles = new LinkedHashMap<>();
   private final Map<String, Sub> quotes = new LinkedHashMap<>();
-  private final Map<String, Boolean> delayed = new LinkedHashMap<>();
-
-  /**
-   * Latest last price and previous close per position: they arrive as two separate ticks and are
-   * emitted together.
-   */
-  private final Map<String, java.math.BigDecimal[]> lastAndClose = new LinkedHashMap<>();
-
   private final Map<String, IbkrAccounts.PositionRow> positions = new LinkedHashMap<>();
   private boolean positionsReady;
   private boolean pnlValid;
@@ -386,8 +378,7 @@ final class IbkrLiveAccount {
     positionsSub = pnlSub = null;
     singles.clear();
     quotes.clear();
-    delayed.clear();
-    lastAndClose.clear();
+    if (listener != null) listener.onPricesReset();
     singleRows.clear();
     pnlPending = null;
     pnlMismatchLogged = false;
@@ -463,8 +454,6 @@ final class IbkrLiveAccount {
     for (String conId : new ArrayList<>(quotes.keySet())) {
       if (!positions.containsKey(conId)) {
         cancel(quotes.remove(conId));
-        delayed.remove(conId);
-        lastAndClose.remove(conId);
       }
     }
     for (Map.Entry<String, IbkrAccounts.PositionRow> e : positions.entrySet()) {
@@ -503,30 +492,12 @@ final class IbkrLiveAccount {
 
   private IbkrSubscriptions.Handler quoteHandler(String conId) {
     return new IbkrSubscriptions.Handler() {
+      final IbkrPriceTicks ticks = new IbkrPriceTicks(conId);
+
       @Override
       public void item(Object item) {
-        if (item instanceof IbkrAccounts.MarketDataTypeRow t) {
-          delayed.put(conId, t.type() == 3 || t.type() == 4);
-        } else if (item instanceof IbkrAccounts.TickRow t) {
-          boolean last = IbkrAccounts.isLast(t.field());
-          if (!last && !IbkrAccounts.isClose(t.field())) {
-            return; // bid/ask, open/high/low and the like are not needed
-          }
-          java.math.BigDecimal price = IbkrAccounts.price(t.price());
-          if (price == null) {
-            return;
-          }
-          java.math.BigDecimal[] lc =
-              lastAndClose.computeIfAbsent(conId, k -> new java.math.BigDecimal[2]);
-          lc[last ? 0 : 1] = price;
-          boolean isDelayed =
-              delayed.getOrDefault(conId, false)
-                  || t.field() == IbkrAccounts.TICK_DELAYED_LAST
-                  || t.field() == IbkrAccounts.TICK_DELAYED_CLOSE;
-          listener.onPositionPrice(
-              new org.jdkxx.trader.domain.PositionPrice(
-                  org.jdkxx.trader.domain.Broker.IBKR, conId, wire.now(), lc[0], lc[1], isDelayed));
-        }
+        var next = ticks.accept(item, wire.now());
+        if (next != null) listener.onPositionPrice(next);
       }
 
       @Override

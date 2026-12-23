@@ -39,4 +39,7 @@ public interface LiveAccountListener {
    * limit, 322). The subscription itself is not retried; the caller decides.
    */
   default void onLiveError(String what, GatewayException error) {}
+
+  /** A lost session invalidates prices even if the account intent survives. */
+  default void onPricesReset() {}
 }

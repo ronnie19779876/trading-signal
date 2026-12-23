@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { qualityLabel, type PriceStatus } from '../../api/quotes'
 import { computed } from 'vue'
 import type { EvaluationRow, Gate } from '../../api/signals'
 import GateDots from '../signals/GateDots.vue'
@@ -22,6 +23,7 @@ export interface CandidateRow {
   live: boolean
   /** Session of the live quote (RTH / PRE / AFTER / OVERNIGHT / CLOSED); outside the regular session it is marked next to the price */
   session: string | null
+  quality: PriceStatus | null
   priceDate: string | null
   evaluation: EvaluationRow | null
 }
@@ -87,8 +89,9 @@ function trendOf(v: number | null): string {
               <el-tooltip v-if="!r.live && r.priceDate" :content="`${r.priceDate} 收盘`" placement="top">
                 <span class="stamp">收</span>
               </el-tooltip>
+              <span v-else-if="r.live && r.quality && r.quality !== 'LIVE'" class="stamp" title="富途报价状态">{{ qualityLabel[r.quality] }}</span>
               <el-tooltip v-else-if="r.live && SESSION_STAMP[r.session ?? '']" placement="top"
-                          :content="`${SESSION_STAMP[r.session ?? '']}价；涨跌相对常规时段收盘`">
+                          :content="`${SESSION_STAMP[r.session ?? '']}价 · 富途 · 涨跌相对常规时段收盘`">
                 <span class="stamp stamp--ext">{{ SESSION_STAMP[r.session ?? ''] }}</span>
               </el-tooltip>
             </td>
@@ -117,7 +120,7 @@ function trendOf(v: number | null): string {
         </tbody>
       </table>
     </div>
-    <p class="panel__foot">点一行看四门判定。现价标"收"的是最近一根日 K 收盘；标"盘前 / 盘后"的是富途实时的扩展时段价，涨跌相对常规时段收盘；不标的是常规时段实时价。</p>
+    <p class="panel__foot">点一行看四门判定。现价标"收"的是最近一根日 K 收盘；标"盘前 / 盘后 / 夜盘"的是富途实时的扩展时段价，涨跌相对常规时段收盘；不标的是常规时段实时价。</p>
   </section>
 </template>
 

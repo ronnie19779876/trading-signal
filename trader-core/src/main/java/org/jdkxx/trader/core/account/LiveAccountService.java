@@ -20,6 +20,7 @@ import org.jdkxx.trader.domain.AccountSummary;
 import org.jdkxx.trader.domain.Position;
 import org.jdkxx.trader.domain.PositionPnl;
 import org.jdkxx.trader.domain.PositionPrice;
+import org.jdkxx.trader.domain.SessionClock;
 import org.jdkxx.trader.gateway.BrokerGateway;
 import org.jdkxx.trader.gateway.GatewayException;
 import org.jdkxx.trader.gateway.GatewayState;
@@ -114,7 +115,15 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
       BigDecimal unrealizedPnl,
       BigDecimal portfolioPct,
       boolean cashEquivalent,
-      Instant updatedAt) {}
+      Instant updatedAt,
+      Instant lastReceivedAt,
+      Instant lastTradeAt,
+      Instant closeReceivedAt,
+      Integer marketDataType,
+      org.jdkxx.trader.domain.MarketSession priceSession,
+      org.jdkxx.trader.domain.PriceStatus priceStatus,
+      boolean referenceReady,
+      Instant pnlReceivedAt) {}
 
   public record LiveView(
       Status status,
@@ -133,6 +142,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
   private final BrokerGateway broker;
   private final LiveAccountGateway live;
   private final Clock clock;
+  private final java.util.function.Supplier<SessionClock.View> sessions;
   private final ScheduledExecutorService idle;
 
   private volatile String accountId;
@@ -157,7 +167,9 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
       String configuredAccount,
       BrokerGateway broker,
       LiveAccountGateway live,
-      Clock clock) {
+      Clock clock,
+      java.util.function.Supplier<SessionClock.View> sessions) {
+    this.sessions = sessions;
     this.props = props;
     this.configuredAccount = configuredAccount;
     this.broker = broker;
@@ -268,7 +280,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
           default -> null;
         };
     List<LivePosition> rows =
-        ps == null ? List.of() : positionRows(ps, s == null ? null : s.netLiquidation());
+        ps == null ? List.of() : positionRows(ps, s == null ? null : s.netLiquidation(), connected);
     return new LiveView(
         status,
         detail,
@@ -282,7 +294,9 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
         lastError);
   }
 
-  private List<LivePosition> positionRows(List<Position> ps, BigDecimal netLiquidation) {
+  private List<LivePosition> positionRows(
+      List<Position> ps, BigDecimal netLiquidation, boolean connected) {
+    var view = sessions.get();
     Set<String> cash =
         props.cashEquivalents().stream()
             .map(AccountPositions::normalize)
@@ -295,7 +309,9 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
       BigDecimal last = px == null ? null : px.last();
       BigDecimal prior = px == null ? null : px.priorClose();
       BigDecimal value = v == null ? null : cents(v.marketValue());
-      BigDecimal change = last == null || prior == null ? null : last.subtract(prior);
+      var quality = HoldingPriceQuality.assess(px, view, connected);
+      BigDecimal change =
+          !quality.referenceReady() || last == null || prior == null ? null : last.subtract(prior);
       out.add(
           new LivePosition(
               symbol,
@@ -309,13 +325,21 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
               prior,
               cents(change),
               change == null ? null : percent(change, prior),
-              px == null ? null : px.receivedAt(),
+              px == null ? null : px.lastReceivedAt(),
               px != null && px.delayed(),
               value,
               v == null ? null : cents(v.daily()),
               v == null ? null : cents(v.unrealized()),
               value == null || netLiquidation == null ? null : percent(value, netLiquidation),
               cash.contains(symbol),
+              v == null ? null : v.receivedAt(),
+              px == null ? null : px.lastReceivedAt(),
+              px == null ? null : px.lastTradeAt(),
+              px == null ? null : px.closeReceivedAt(),
+              px == null ? null : px.marketDataType(),
+              quality.session(),
+              quality.status(),
+              quality.referenceReady(),
               v == null ? null : v.receivedAt()));
     }
     return out;
@@ -424,5 +448,10 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
     if (live.liveActive()) {
       live.stopLive();
     }
+  }
+
+  @Override
+  public void onPricesReset() {
+    prices.clear();
   }
 }

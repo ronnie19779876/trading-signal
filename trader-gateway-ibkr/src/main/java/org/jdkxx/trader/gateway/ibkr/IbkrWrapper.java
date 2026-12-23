@@ -228,6 +228,16 @@ final class IbkrWrapper extends DefaultEWrapper {
    * subscriber picks the tick types it cares about.
    */
   @Override
+  public void tickString(int id, int field, String value) {
+    if (field == com.ib.client.TickType.LAST_TIMESTAMP.index()
+        || field == com.ib.client.TickType.DELAYED_LAST_TIMESTAMP.index())
+      subscriptions.item(
+          id,
+          new IbkrAccounts.TradeTimeRow(
+              value, field == com.ib.client.TickType.DELAYED_LAST_TIMESTAMP.index()));
+  }
+
+  @Override
   public void tickPrice(int tickerId, int field, double price, TickAttrib attrib) {
     subscriptions.item(tickerId, new IbkrAccounts.TickRow(field, price));
   }

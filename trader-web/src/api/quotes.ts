@@ -1,6 +1,30 @@
 import { http } from './http'
 
-export type MarketSession = 'PRE' | 'RTH' | 'AFTER' | 'OVERNIGHT' | 'CLOSED'
+export type MarketSession = 'PRE' | 'RTH' | 'AFTER' | 'OVERNIGHT' | 'CLOSED' | 'UNKNOWN' | 'WEEKEND'
+export type PriceStatus = 'LIVE' | 'NO_TRADE' | 'DELAYED' | 'FROZEN' | 'DELAYED_FROZEN' | 'STALE' | 'UNAVAILABLE' | 'SUSPENDED' | 'UNCONFIRMED'
+export const qualityLabel: Record<PriceStatus, string> = {
+  LIVE: '实时', NO_TRADE: '暂无成交', DELAYED: '延迟', FROZEN: '冻结', DELAYED_FROZEN: '延迟冻结',
+  STALE: '已断线', UNAVAILABLE: '无行情', SUSPENDED: '停牌', UNCONFIRMED: '待确认',
+}
+export interface SessionView {
+  zone: string
+  serverTime: string
+  marketDate: string
+  session: MarketSession
+  sessionTradeDate: string | null
+  lastRegularTradeDate: string | null
+  lastRegularClose: string | null
+  nextRegularOpen: string | null
+  nextTransition: string
+  halfDay: boolean
+  calendarReady: boolean
+  exchangeSession: MarketSession
+  futuSession: MarketSession
+  ibkrSession: MarketSession
+  sessionStart: string | null
+  ibkrStart: string | null
+}
+export const getSession = async () => (await http.get<SessionView>('/api/market/session', { timeout: 5000 })).data
 
 export interface SessionQuote {
   price: number | null
@@ -30,6 +54,12 @@ export interface Quote {
   overnight: SessionQuote | null
   quoteTime: string | null
   receivedAt: string
+  source: 'FUTU'
+  marketState: string | null
+  priceStatus: PriceStatus
+  sessionVolume: number | null
+  sessionTradeDate: string | null
+  confirmedAt: string | null
   suspended: boolean
 }
 
@@ -47,6 +77,7 @@ export interface QuoteStatus {
   pushesLastMinute: number
   lastPushAt: string | null
   streamClients: number
+  priceStatuses: Partial<Record<PriceStatus, number>>
 }
 
 export const getQuotes = async () => (await http.get<Quote[]>('/api/quotes')).data
