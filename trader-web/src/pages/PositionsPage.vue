@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HoldingPrice from '../components/HoldingPrice.vue'
 import { holdingQuote, holdingSource } from '../lib/holdingQuote'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -227,11 +228,11 @@ onBeforeUnmount(() => {
               <td class="r num">{{ money(r.averageCost) }}</td>
               <td v-if="source === 'LIVE'" class="r num">{{ money(r.costBasis) }}</td>
               <td class="r num">
-                <span :title="r.priceHint">{{ num(r.price) }}</span><span v-if="r.priceLabel" class="stamp">{{ r.priceLabel }}</span>
+                <HoldingPrice :price="r.price" :label="r.priceLabel" :hint="r.priceHint" />
               </td>
               <template v-if="source === 'LIVE'">
-                <td class="r num" :class="trend(r.change)">{{ signedNum(r.change) }}</td>
-                <td class="r num" :class="trend(r.changePct)">{{ r.changePct === null ? '—' : signedNum(r.changePct) + '%' }}</td>
+                <td class="r num" :title="r.priceHint" :class="trend(r.change)">{{ signedNum(r.change) }}</td>
+                <td class="r num" :title="r.priceHint" :class="trend(r.changePct)">{{ r.changePct === null ? '—' : signedNum(r.changePct) + '%' }}</td>
               </template>
               <td class="r num">{{ money(r.marketValue) }}</td>
               <td v-if="source === 'LIVE'" class="r num" :class="trend(r.dailyPnl)">{{ signed(r.dailyPnl) }}</td>
@@ -279,10 +280,6 @@ onBeforeUnmount(() => {
 .name { margin-left: 8px; font-size: 12px; color: var(--el-text-color-secondary); }
 .tag { margin-left: 6px; }
 .muted-cell { color: var(--el-text-color-secondary); }
-.stamp {
-  display: inline-block; margin-left: 3px; font-size: 10px; line-height: 14px; padding: 0 3px; border-radius: 3px;
-  color: var(--el-color-warning); background: var(--el-color-warning-light-9);
-}
 tr.picked td { background: var(--el-color-primary-light-9); }
 .next-warn { color: var(--el-color-warning-dark-2); font-weight: 600; }
 </style>

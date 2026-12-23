@@ -25,6 +25,10 @@ public interface LiveAccountGateway {
 
   Broker broker();
 
+  default org.jdkxx.trader.domain.QuoteLink quoteLink() {
+    return org.jdkxx.trader.domain.QuoteLink.idle();
+  }
+
   /**
    * Starts the subscriptions. Returns immediately if the same account is already subscribed;
    * switching accounts unsubscribes the old one first. When not connected, the intent is remembered

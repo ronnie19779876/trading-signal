@@ -144,6 +144,7 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 | `GET /api/account/snapshots?from&to` | 快照序列（默认最近 90 天），不含持仓明细 |
 | `POST /api/account/holdings/sync?apply=false` | 按盈透持仓维护池里的 HOLDING。默认只返回计划（`plan.changes` 的 `ADD` / `PROMOTE` / `RETURN_TO_POOL` / `REMOVE`），`apply=true` 才改池，并触发实时订阅对账与深度回补；盈透返回空持仓而池里还有 HOLDING 时不执行（`plan.blocked`）；盈透未连接 → 503 |
 | `GET /api/account/audit?date=` | 账户审计（收盘巡检第三段），默认审最近一个已收盘交易日：当天快照是否存在（美东 18:30 前、或从来没有过快照即刚启用时，缺快照只提示）、对账状态（FAIL 为关键项，WARN 只提示）、缺价、最近一次快照作业；休市日直接判过。3.5.0 起审最近一个收盘日时附两条提示项 `earningsAhead`（预警窗口内要发财报的持仓）与 `reviewTriggers`（触发复核条件的持仓），只提示、不影响 `ok`；审过去的日期不附 |
+| `GET /api/account/quote-diagnostics` | 盈透持仓行情诊断。按需读取当前内存，返回持仓数、实时与基准确认证据计数、缺时间、冲突、队列、在途、累计限频延后、最近耗时与失败原因，不启动订阅、不刷新闲置时间。 |
 | `GET /api/account/live` | **实时账户**（3.0.2）：盈透常驻订阅，只读内存、不落库。**按需**：第一次读发起订阅（`status=WARMING`，通常 2 秒内到齐），5 分钟没人读自动退订。字段见下。**这是唯一一个要带 `X-Trader-Client` 的 GET**（3.1.2 起）——它真的会向盈透发起订阅并刷新闲置计时，「GET 不改状态」对它不成立，不带头是 403 |
 | `GET /api/account/holdings-review?days=` | **持仓风险面板**（3.5.0，ARCHITECTURE §29）：只读、只查库。**只检查用户定的规则、给出数字，不给买卖建议。**比例一律是百分数的数值。`snapshotDate` / `netLiquidation` 来自最近一份账户快照；`params`（`windowDays` 预警窗口，`days` 可临时改 1~60；`stressMultiple`；`lossBudgetPct` 用户的亏损预算，没配为 null；`rules` 均线与吊灯参数）。`items[]` 先列快照里的持仓（`role=HOLDING`，现金工具不列），再列池里没持有的（`role=POOL`）：`trend`（判定日 = 该标的最新日 K；`state` UP_STRONG / UP_WEAK / ABOVE_FLAT / BELOW / BROKEN / UNAVAILABLE 与 `stateLabel`，`trendGatePass` = 入场信号的趋势门，距 50 / 200 日均线、连续低于 200 日天数 `belowDays`、`deathCross` 与 `deathCrossSince`、吊灯线与 `chandelierBreach`、距 52 周高点、相对盈透均价 `pnlVsCostPct`）；`earnings.next`（下次财报：`date`、`timing`、`tradingDaysAhead` 为最新日 K 之后第几个交易日、`estimated` 券商未排期时按上次 + 91 天估计、`inWindow`）；`earnings.stats` / `samples`（最近约 20 季的财报后反应：盘前盘中看当天、盘后看次日、时段未知取两种口径里波动更大的一天；`movePct` 收盘、`gapPct` 开盘）；`earnings.scenario`（历史最大跌幅、压力跌幅 = × `stressMultiple`，持仓另有 `historicalLoss` / `stressLoss` 金额与 `stressLossPctOfNav`，`overBudget` 没设预算为 null）；`triggers[]` 触发的复核条件 BREAK_CONFIRMED / DEATH_CROSS / CHANDELIER_BREACH / EARNINGS_OVER_BUDGET（只有持仓有）；`maxWeightPctInBudget` 按预算换算的仓位上限；`problem` 算不出来的原因 |
 | `GET /api/account/add-check/{symbol}?shares=` | **加仓检查**（3.5.0）：按用户定的四条规则逐条判定「再买 shares 股」，只读。`rules[]` 依次为 `TREND`（趋势门通过）、`EARNINGS_WINDOW`（预警窗口内没有财报）、`LOSS_BUDGET`（加仓后压力情景亏损 ≤ 预算；没设预算或没有样本为 SKIPPED）、`NO_AVERAGING_DOWN`（持有且现价低于均价时趋势必须通过），`status` PASS / FAIL / SKIPPED；`allPass`、`conclusion`（「满足 / 不满足你设定的加仓条件」）。没有标的 404，`shares ≤ 0` 400 |
@@ -155,6 +156,24 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 - `money`：盈透账户汇总——`netLiquidation`（净值）、`totalCash`、`availableFunds`、`buyingPower`、`excessLiquidity`、`grossPositionValue`、`stockMarketValue`、`accruedDividend`、`accruedInterest`（应计利息，3.1.3 起）、`updatedAt`。**约 3 分钟才推一次**（实测），可能比盈透 App 晚几分钟。
 - `pnl`：盈透账户盈亏 `daily`（当日）、`unrealized`（浮动）、`realized`（当日已实现）、`updatedAt`；按变化秒级推送，盘前盘后盈透用扩展时段价重算。**还没收到有效推送时整个为 null**（首条推送不对、被丢弃；10 秒没有有效值网关会重订，最多 3 次）。核对口径（3.4.6）：当天没有平仓时与逐只当日之和比，有平仓时与逐只浮盈之和比。
 - `positions[]`：`symbol`（类别股已换成点，如 `BRK.B`）、`conId`、`securityType`、`quantity`、`averageCost`；`last` / `lastAt` / `lastDelayed` 为盈透行情最新价（与 App「最新价」同源，行情未到时为 null，`lastDelayed=true` 表示降级成延迟行情）；`priorClose` 为行情前收（与 App「PRIOR CLOSE」同值）；
+  `tradeEvidenceSource` 可为 RT_TRADE_VOLUME、LAST_TIMESTAMP、PRICE_FIRST、NONE。`priceReason` 区分 PREVIOUS_SESSION、NO_TRADE_TIME、INCOMPLETE、CALENDAR 或行情状态。`referenceReason` 说明缺失、等待落定、冲突、限频、权限、超时或重试上限等原因。`referenceBasis` 为 UNKNOWN、MATCHED 或 CONFLICT。`referenceCheckedAt`、`referenceNextRetryAt`、`referenceConflictSince` 均为可空时间，`referenceRetryCount` 为首次请求后的发送次数。
+  `positions[].quoteConnectionState` 表示独立行情连接状态。诊断接口的 `accountState` 为账户网关状态，`rawCloses`、`tradeTimes` 为原始前收和已配对时间的持仓数。`quoteLink` 包含以下字段，不暴露连接参数。
+
+  | 字段 | 含义 |
+  |---|---|
+  | state | IDLE、CONNECTING、WAITING_FARM、CONNECTED、RECONNECTING、COOLDOWN 或 CONFLICT |
+  | generation、rebuilds、remaining | 连接代次、进程累计重建次数、十分钟内剩余额度 |
+  | reason、nextRetryAt | 恢复原因和下次尝试时刻，无值时为空 |
+  | connectedAt、farmReadyAt、firstSentAt | 本代握手、行情就绪及首次发送时刻 |
+  | lastTicks、closeTicks、timeTicks、detailTicks | 本代 SDK 最新价、前收、成交时间和成交明细回调次数，包含重复和无效值 |
+  | discarded、rejected | 未匹配或过期回调数、请求错误回调数 |
+
+  3.5.5 的 `positions[].quoteRecovery` 与 `GET /api/account/quote-diagnostics` 的 `quotes[]` 共用以下字段。快照或尚未建立行情时前者可空，后者可为空数组。
+  - `symbol`、`subscriptionMode`（ENHANCED / PLAIN）、`subscriptionGeneration`（进程内代次）、`subscriptionAttempt`（本轮 0～3）。重建间隔内暂停计算涨跌。
+  - `lastReceived`、`closeReceived`、`timestampReceived`、`tradeDetailReceived` 记录当前订阅的回调，`firstLastLatencyMs`、`firstCloseLatencyMs`、`firstTimestampLatencyMs`、`firstDetailLatencyMs` 为发送至首次接收的毫秒数，未收到为 null。收到时间戳仍需检查 `pairingStatus`（同 tradeEvidenceSource）。
+  - `recoveryStatus` 为 LOADING / READY / WAITING / RECOVERING / RECOVERED / DEGRADED / COOLDOWN / RESTRICTED，`recoveryReason` 为 NONE / NO_TYPE / NO_LAST / NO_CLOSE / NO_TIME / UNPAIRED / FARM / PACING / PERMISSION / REJECTED / SEND_FAILED / NON_REALTIME。`nextRetryAt` 为下一次行情检查或尝试时刻，`droppedCallbacks` 为当前持仓订阅中识别的过期回调数，不含已无处理器的报文。行情恢复状态不代表前收日期核验通过。
+
+  3.5.5 增加 `lastTradeSession`（成交所属美东时段）、`rawClose`（盈透 CLOSE 原值）、`closeChangedAt`（最近数值变化时间，仅诊断）、`referenceDate`（目标常规交易日）、`referenceSource`（IBKR_CLOSE 行情、IBKR_VERIFIED_CLOSE 同一交易日已核实的盈透缓存或 null）、`referenceStatus`（CONFIRMED、PENDING、MISSING、MISMATCH、STALE）。基准状态独立于价格。仅两者都通过时 `referenceReady=true`。后台按合约和日期异步校验，缺失时只复用当前交易日已经与落定日线核对的 CLOSE，`priorClose` 返回所用前收或待核实的行情原值。无数据库写入。
   3.5.4 增加 `priceStatus`、`marketDataType`（1 实时、2 冻结、3 延迟、4 延迟冻结）、`priceSession`、`referenceReady`。
   `lastAt` 与 `lastReceivedAt` 只记录 LAST 接收时间，`lastTradeAt` 来自盈透成交时间，`closeReceivedAt` 为 CLOSE 接收时间，`pnlReceivedAt` 为逐只盈亏接收时间。缺少时段或前收证据时保留原值，`change/changePct` 返回 null。
   与 App 同口径的派生项（3.0.4）：`change` = last − priorClose、`changePct`、`costBasis` = averageCost × quantity（App 的 Cost Basis）、`portfolioPct` = marketValue ÷ money.netLiquidation × 100（App 的 % of Portfolio），缺输入时为 null，均两位小数；

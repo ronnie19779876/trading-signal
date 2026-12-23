@@ -162,7 +162,7 @@ const title = computed(() => {
 </script>
 
 <template>
-  <el-drawer v-model="visible" size="60%" :title="title" destroy-on-close>
+  <el-drawer v-model="visible" size="min(100vw, max(60vw, 480px))" :title="title" destroy-on-close>
     <div v-if="row" class="drawer">
       <div class="meta">
         <el-tag v-if="row.cashEquivalent" size="small" type="info">现金工具</el-tag>
@@ -180,7 +180,9 @@ const title = computed(() => {
         <template v-if="source === 'LIVE'">
           <span class="num" :class="trend(row.change)">{{ row.change === null ? '—' : (row.change > 0 ? '+' : '') + num(row.change) }}</span>
           <span class="num" :class="trend(row.changePct)">{{ row.changePct === null ? '—' : (row.changePct > 0 ? '+' : '') + num(row.changePct) + '%' }}</span>
-          <span class="muted">{{ row.priceHint }}</span>
+          <details class="muted"><summary>{{ row.priceLabel || '行情详情' }}</summary>
+            <div v-for="(line, index) in row.priceHint.split(' · ')" :key="index">{{ line }}</div>
+          </details>
         </template>
         <span v-else class="muted">收盘快照价</span>
       </div>
@@ -257,6 +259,8 @@ const title = computed(() => {
 <style scoped>
 .drawer { display: flex; flex-direction: column; gap: 12px; }
 .meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.quote details { min-width: 0; overflow-wrap: anywhere; }
+.quote summary { cursor: pointer; }
 .quote { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .quote__price { font-size: 26px; font-weight: 600; color: var(--el-text-color-primary); }
 .metrics { margin-top: 10px; }

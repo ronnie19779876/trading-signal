@@ -26,11 +26,21 @@ public class IbkrGatewayConfiguration {
    */
   @Bean(destroyMethod = "close")
   public IbkrGateway ibkrGateway(
-      IbkrProperties properties, @Value("${trader.environment:}") String environment) {
+      IbkrProperties properties,
+      @Value("${trader.environment:}") String environment,
+      @Value("${trader.ibkr.quote-client-id:}") String quoteIdentity) {
     boolean prod = "PROD".equalsIgnoreCase(environment == null ? "" : environment.trim());
     if (properties.enabled()) {
       log.info("盈透账户更新推送（持仓均价与浮盈）：{}", prod ? "启用（生产实例）" : "不启用（非生产实例，均价与浮盈用持仓接口 / 逐只盈亏的原值）");
     }
-    return new IbkrGateway(properties, prod);
+    Integer identity = null;
+    if (properties.enabled()) {
+      try {
+        identity = Integer.valueOf(quoteIdentity.trim());
+      } catch (NumberFormatException e) {
+        throw new IllegalStateException("请单独配置盈透行情客户端身份");
+      }
+    }
+    return new IbkrGateway(properties, prod, identity);
   }
 }

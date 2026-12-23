@@ -6,8 +6,8 @@ import static org.jdkxx.trader.domain.PriceStatus.*;
 import java.time.Instant;
 import org.jdkxx.trader.domain.*;
 
-/** Use only IB evidence. A new CLOSE callback alone never refreshes LAST. */
-record HoldingPriceQuality(MarketSession session, PriceStatus status, boolean referenceReady) {
+/** Price and reference are independent. Only their conjunction permits a change calculation. */
+record HoldingPriceQuality(MarketSession session, PriceStatus status, boolean verified) {
   static HoldingPriceQuality assess(PositionPrice px, SessionClock.View view, boolean connected) {
     if (px == null || px.last() == null)
       return new HoldingPriceQuality(UNKNOWN, UNAVAILABLE, false);
@@ -15,29 +15,42 @@ record HoldingPriceQuality(MarketSession session, PriceStatus status, boolean re
     int type = px.marketDataType() == null ? 0 : px.marketDataType();
     if (type == 4) return new HoldingPriceQuality(UNKNOWN, DELAYED_FROZEN, false);
     if (type == 2) return new HoldingPriceQuality(UNKNOWN, FROZEN, false);
-
     var s = view.ibkrSession();
     boolean delayed = px.delayed() || type == 3;
-    boolean atSession = inside(px.lastReceivedAt(), view.ibkrStart(), view.serverTime());
-    boolean trade = inside(px.lastTradeAt(), view.ibkrStart(), view.serverTime());
+    boolean trade = inside(px.lastTradeAt(), view) && inside(px.tradeTimeReceivedAt(), view);
+    // Price-first evidence remains ambiguous until the pairing window has closed.
+    boolean stable =
+        px.tradeEvidenceSource() != PositionPrice.Evidence.PRICE_FIRST
+            || (px.tradeTimeReceivedAt() != null
+                && !view.serverTime().isBefore(px.tradeTimeReceivedAt().plusMillis(100)));
     boolean verified =
-        atSession && (trade || (s == RTH && px.lastTradeAt() == null)) && (type == 1 || delayed);
-    boolean ref =
-        px.priorClose() != null
-            && px.priorClose().signum() > 0
-            && (s == RTH
-                ? inside(px.closeReceivedAt(), view.lastRegularClose(), view.serverTime())
-                : inside(px.closeChangedAt(), view.lastRegularClose(), view.serverTime()));
+        stable
+            && view.calendarReady()
+            && (inside(px.lastReceivedAt(), view)
+                || px.tradeEvidenceSource() == PositionPrice.Evidence.RT_TRADE_VOLUME)
+            && trade
+            && type == 1
+            && !delayed;
     return new HoldingPriceQuality(
         verified ? s : UNKNOWN,
         delayed ? DELAYED : verified ? LIVE : s == CLOSED ? FROZEN : UNCONFIRMED,
-        verified && ref && s != WEEKEND);
+        verified && s != WEEKEND);
   }
 
-  private static boolean inside(Instant value, Instant start, Instant now) {
-    return start != null
+  String reason(PositionPrice px, SessionClock.View v) {
+    if (status != UNCONFIRMED) return status.name();
+    if (!v.calendarReady()) return "CALENDAR";
+    if (px.lastTradeAt() == null) return "NO_TRADE_TIME";
+    if (v.ibkrStart() != null && px.lastTradeAt().isBefore(v.ibkrStart()))
+      return "PREVIOUS_SESSION";
+    return "INCOMPLETE";
+  }
+
+  private static boolean inside(Instant value, SessionClock.View view) {
+    return view.ibkrStart() != null
         && value != null
-        && !value.isBefore(start)
-        && !value.isAfter(now.plusSeconds(2));
+        && !value.isBefore(view.ibkrStart())
+        && !value.isAfter(view.serverTime().plusSeconds(2))
+        && value.isBefore(view.nextTransition());
   }
 }

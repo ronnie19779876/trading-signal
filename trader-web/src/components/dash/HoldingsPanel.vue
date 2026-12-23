@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HoldingPrice from '../HoldingPrice.vue'
 import type { LiveView } from '../../api/account'
 import { holdingSource } from '../../lib/holdingQuote'
 import { computed } from 'vue'
@@ -94,14 +95,10 @@ function trendOf(v: number | null): string {
             <td class="r num">{{ r.quantity.toLocaleString(undefined, { maximumFractionDigits: 4 }) }}</td>
             <td class="r num">{{ money(r.averageCost) }}</td>
             <td class="r num">
-              <el-tooltip v-if="r.priceAt" :content="r.priceHint" placement="top">
-                <span>{{ num(r.price) }}</span>
-              </el-tooltip>
-              <span v-else>{{ num(r.price) }}</span>
-              <span v-if="r.priceLabel" class="stamp">{{ r.priceLabel }}</span>
+              <HoldingPrice :price="r.price" :label="r.priceLabel" :hint="r.priceHint" />
             </td>
-            <td v-if="source === 'LIVE'" class="r num" :class="trendOf(r.change)">{{ signedNum(r.change) }}</td>
-            <td v-if="source === 'LIVE'" class="r num" :class="trendOf(r.changePct)">{{ r.changePct === null ? '—' : signedNum(r.changePct) + '%' }}</td>
+            <td v-if="source === 'LIVE'" class="r num" :title="r.priceHint" :class="trendOf(r.change)">{{ signedNum(r.change) }}</td>
+            <td v-if="source === 'LIVE'" class="r num" :title="r.priceHint" :class="trendOf(r.changePct)">{{ r.changePct === null ? '—' : signedNum(r.changePct) + '%' }}</td>
             <td v-if="source === 'LIVE'" class="r num" :class="trendOf(r.dailyPnl)">{{ signed(r.dailyPnl) }}</td>
             <td class="r num" :class="trendOf(r.unrealizedPnl)">{{ signed(r.unrealizedPnl) }}</td>
             <td v-if="source === 'LIVE'" class="r num">{{ r.portfolioPct === null ? '—' : num(r.portfolioPct) + '%' }}</td>
@@ -113,7 +110,7 @@ function trendOf(v: number | null): string {
       </table>
     </div>
     <p v-if="source === 'LIVE'" class="panel__foot">
-      与盈透 App 一致：最新价与前收来自盈透行情，当日盈亏、浮动盈亏来自盈透逐只盈亏；涨跌 = 最新价 − 前收，占组合 = 市值 ÷ 净值，与 App 同口径。按市值从大到小排。
+      最新价和盈亏来自盈透。涨跌按最新价减去已核实的盈透前收计算。点击价格可查看来源和缺失原因。占组合 = 市值 ÷ 净值。
     </p>
     <p v-else class="panel__foot">盈透实时暂不可用，显示最近一份收盘快照。持仓也在每日评估范围里，出信号的标在代码旁。</p>
   </section>
@@ -122,9 +119,5 @@ function trendOf(v: number | null): string {
 <style scoped>
 .disconnected { color: var(--el-color-warning); }
 .tag { margin-left: 6px; }
-.stamp {
-  display: inline-block; margin-left: 3px; font-size: 10px; line-height: 14px; padding: 0 3px; border-radius: 3px;
-  color: var(--el-color-warning); background: var(--el-color-warning-light-9);
-}
 tr.flag td { background: var(--el-color-primary-light-9); }
 </style>

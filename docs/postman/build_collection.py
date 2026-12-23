@@ -437,9 +437,12 @@ ENDPOINTS = [
              "query": [{"key": "from", "value": "2026-01-01"}, {"key": "to", "value": "2026-09-30"}],
              "desc": "逐日的趋势状态与复核条件（active 当天成立、edges 当天刚刚成立），close 为结构口径。供 scripts/research/holdings_review_report.py 统计。",
              "tests": ['pm.test("HTTP 200 或 404（没有这个标的）", () => pm.expect(pm.response.code).to.be.oneOf([200, 404]));']},
+            {"name": "持仓行情诊断", "method": "GET", "path": "/api/account/quote-diagnostics",
+             "desc": "仅读取内存统计，accountState 为账户连接，quoteLink 为独立行情连接的状态、代次、时刻、重建额度和原始回调计数。rawCloses、tradeTimes 统计实时前收和已配对时间。quotes[] 返回逐只订阅模式、代次、尝试、首批耗时（含 firstDetailLatencyMs）、时间配对、丢弃回调及恢复状态。包含价格和前收确认、冲突、额度延后与耗时。不会订阅或续期。",
+             "tests": T_200 + T_JSON + ['pm.test("包含双连接状态", () => { pm.expect(body).to.have.property("accountState"); pm.expect(body.quoteLink).to.have.property("state"); }); pm.test("包含诊断统计", () => pm.expect(body).to.have.property("inFlight")); pm.test("逐只订阅", () => pm.expect(body.quotes).to.be.an("array"));']},
             {"name": "实时账户（按需订阅）", "method": "GET", "path": "/api/account/live",
              "desc": "盈透常驻订阅的资金、盈亏、持仓与行情最新价，只读内存，全是盈透原值不做折算。第一次读发起订阅（status=WARMING，约 2 秒到齐），5 分钟没人读自动退订。"
-                     "money 为账户汇总（约 3 分钟一推），含 accruedInterest 应计利息（3.1.3 起）；pnl 还没有有效推送时为 null；positions[].last 为盈透行情最新价。priceStatus、priceSession 和 referenceReady 标示可信度，缺基准时不计算涨跌。网关未启用 / 未连接时 status=UNAVAILABLE。",
+                     "money 为账户汇总（约 3 分钟一推），含 accruedInterest 应计利息（3.1.3 起）；pnl 还没有有效推送时为 null；positions[].last 为盈透行情最新价，quoteConnectionState 为行情连接状态，quoteRecovery 为可空逐只订阅诊断，字段同持仓行情诊断 quotes[]。priceStatus、priceSession、lastTradeSession 标明行情与成交时段。rawClose、closeChangedAt 为原始前收证据。referenceDate、referenceSource、referenceStatus 标明目标日、盈透行情或日线来源及核验结果。tradeEvidenceSource、priceReason 解释成交证据，referenceReason、referenceBasis、referenceCheckedAt、referenceRetryCount、referenceNextRetryAt、referenceConflictSince 解释基准及补偿。仅 referenceReady 为真才计算涨跌。网关未启用 / 未连接时 status=UNAVAILABLE。",
              "tests": T_200 + T_JSON + ['pm.test("status 是四种之一", () => pm.expect(body.status).to.be.oneOf(["LIVE", "WARMING", "DISCONNECTED", "UNAVAILABLE"]));',
                                         'pm.test("账户号只给脱敏形式", () => pm.expect(String(body.accountMask ?? "")).to.not.match(/U\\d{5,}/));',
                                         'pm.test("positions 是数组", () => pm.expect(body.positions).to.be.an("array"));']},

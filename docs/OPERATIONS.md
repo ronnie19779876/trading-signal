@@ -515,3 +515,9 @@ shanghai_port=<SSH 端口>
 核对 `GET /api/market/session` 的交易日和 calendarReady，随后比对 `GET /api/quotes/status` 的 priceStatuses、推送时间和额度。系统页悬停查看富途原始状态和确认时间。夜盘冷启动待确认时观察后续价量，避免手动反复退订。盈透持仓页悬停分别核对成交、接收和盈亏时间。实时账户接口会启动订阅。
 
 特殊安排可用外置配置 `trader.marketdata.no-overnight-dates` 指定禁用夜盘的目标交易日（逗号分隔的 YYYY-MM-DD），`trader.marketdata.after-hours-ends` 指定盘后截止（逗号分隔的 YYYY-MM-DD=HH:mm，美东时间）。重启生效。仅影响行情时段展示，不改收盘作业。
+
+### 3.5.5 盈透行情连接
+
+启用盈透前，在本地私有配置设置 `trader.ibkr.quote-client-id`，服务器通过私有环境配置提供 `TRADER_IBKR_QUOTE_CLIENT_ID`。为每个实例预留不同的正整数，与账户和其他客户端隔离。缺少配置或与账户重复时启动失败。出现 CONFLICT 应核对配置，确认没有其他客户端使用后再重启，禁止自动换号。回滚旧版本不需要变更数据库。
+
+验收时先核对账户连接，再打开持仓，按需查看系统页的行情连接代次、四类回调、前收及成交时间。只在持仓非空且正在访问时要求行情连接在线。账户 LIVE 不代表行情已完整。

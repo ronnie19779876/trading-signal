@@ -1,6 +1,5 @@
 package org.jdkxx.trader.gateway.ibkr;
 
-import com.ib.client.Contract;
 import com.ib.client.EClientSocket;
 import java.time.Duration;
 import java.time.Instant;
@@ -90,6 +89,30 @@ final class IbkrLiveAccount {
   interface Wire {
     Object sessionToken();
 
+    default boolean groupRecoveryAllowed() {
+      return false;
+    }
+
+    default void recoverGroup() {}
+
+    default void changed() {}
+
+    default boolean recoverySend(String key) {
+      return false;
+    }
+
+    default void recoveredSend(String key) {}
+
+    default boolean farmReady() {
+      return true;
+    }
+
+    default IbkrHoldingQuotes.Send tryQuote(Object token, Consumer<EClientSocket> request) {
+      return subscribe("持仓行情", request)
+          ? IbkrHoldingQuotes.Send.SENT
+          : IbkrHoldingQuotes.Send.FAILED;
+    }
+
     int nextId();
 
     boolean subscribe(String what, Consumer<EClientSocket> request);
@@ -127,7 +150,7 @@ final class IbkrLiveAccount {
   private Sub positionsSub;
   private Sub pnlSub;
   private final Map<String, Sub> singles = new LinkedHashMap<>();
-  private final Map<String, Sub> quotes = new LinkedHashMap<>();
+  private final HoldingQuoteBook quotes;
   private final Map<String, IbkrAccounts.PositionRow> positions = new LinkedHashMap<>();
   private boolean positionsReady;
   private boolean pnlValid;
@@ -150,6 +173,22 @@ final class IbkrLiveAccount {
   private boolean pnlDailySkipLogged;
 
   IbkrLiveAccount(String accountId, LiveAccountListener listener, Wire wire) {
+    this(accountId, listener, wire, new IbkrHoldingQuotes.Budget());
+  }
+
+  IbkrLiveAccount(
+      String accountId, LiveAccountListener listener, Wire wire, IbkrHoldingQuotes.Budget budget) {
+    this(accountId, listener, wire, budget, null);
+  }
+
+  IbkrLiveAccount(
+      String accountId,
+      LiveAccountListener listener,
+      Wire wire,
+      IbkrHoldingQuotes.Budget budget,
+      HoldingQuoteBook dedicated) {
+    this.quotes =
+        dedicated != null ? dedicated : new IbkrHoldingQuotes(wire, budget, () -> this.listener);
     this.accountId = accountId;
     this.listener = listener;
     this.wire = wire;
@@ -352,7 +391,7 @@ final class IbkrLiveAccount {
     cancel(positionsSub);
     cancel(pnlSub);
     singles.values().forEach(this::cancel);
-    quotes.values().forEach(this::cancel);
+    quotes.clear(true);
     clearState();
   }
 
@@ -365,7 +404,7 @@ final class IbkrLiveAccount {
 
   private List<Sub> allSubs() {
     List<Sub> all = new ArrayList<>(singles.values());
-    all.addAll(quotes.values());
+
     for (Sub s : new Sub[] {positionsSub, pnlSub}) {
       if (s != null) {
         all.add(s);
@@ -377,7 +416,7 @@ final class IbkrLiveAccount {
   private void clearState() {
     positionsSub = pnlSub = null;
     singles.clear();
-    quotes.clear();
+    quotes.clear(false);
     if (listener != null) listener.onPricesReset();
     singleRows.clear();
     pnlPending = null;
@@ -451,11 +490,7 @@ final class IbkrLiveAccount {
         singleRows.remove(conId);
       }
     }
-    for (String conId : new ArrayList<>(quotes.keySet())) {
-      if (!positions.containsKey(conId)) {
-        cancel(quotes.remove(conId));
-      }
-    }
+    quotes.retain(positions.keySet());
     for (Map.Entry<String, IbkrAccounts.PositionRow> e : positions.entrySet()) {
       String conId = e.getKey();
       int con = Integer.parseInt(conId);
@@ -470,41 +505,8 @@ final class IbkrLiveAccount {
           singles.put(conId, s);
         }
       }
-      if (!quotes.containsKey(conId)) {
-        Contract src = e.getValue().contract();
-        Contract contract = new Contract();
-        contract.conid(con);
-        contract.exchange("SMART");
-        contract.secType(src.getSecType());
-        contract.currency(src.currency());
-        Sub q =
-            open(
-                "持仓行情 " + conId,
-                quoteHandler(conId),
-                id -> c -> c.reqMktData(id, contract, "", false, false, null),
-                id -> c -> c.cancelMktData(id));
-        if (q != null) {
-          quotes.put(conId, q);
-        }
-      }
+      quotes.ensure(conId, e.getValue().contract());
     }
-  }
-
-  private IbkrSubscriptions.Handler quoteHandler(String conId) {
-    return new IbkrSubscriptions.Handler() {
-      final IbkrPriceTicks ticks = new IbkrPriceTicks(conId);
-
-      @Override
-      public void item(Object item) {
-        var next = ticks.accept(item, wire.now());
-        if (next != null) listener.onPositionPrice(next);
-      }
-
-      @Override
-      public void error(RequestRejectedException e) {
-        listener.onLiveError("持仓行情", e);
-      }
-    };
   }
 
   private IbkrSubscriptions.Handler singleHandler(String conId) {

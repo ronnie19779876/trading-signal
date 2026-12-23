@@ -53,8 +53,11 @@ public final class MarketSessionService implements AutoCloseable {
   }
 
   public SessionClock.View current() {
+    return at(clock.instant());
+  }
+
+  public SessionClock.View at(Instant now) {
     var c = calendar;
-    Instant now = clock.instant();
     return c == null ? SessionClock.unknown(now) : c.view(now);
   }
 

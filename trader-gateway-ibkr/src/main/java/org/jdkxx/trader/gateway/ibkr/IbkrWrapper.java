@@ -229,6 +229,10 @@ final class IbkrWrapper extends DefaultEWrapper {
    */
   @Override
   public void tickString(int id, int field, String value) {
+    if (field == com.ib.client.TickType.RT_TRD_VOLUME.index()) {
+      subscriptions.item(id, new IbkrAccounts.TradeDetailRow(value));
+      return;
+    }
     if (field == com.ib.client.TickType.LAST_TIMESTAMP.index()
         || field == com.ib.client.TickType.DELAYED_LAST_TIMESTAMP.index())
       subscriptions.item(

@@ -40,6 +40,12 @@ public interface LiveAccountListener {
    */
   default void onLiveError(String what, GatewayException error) {}
 
+  /** Null price invalidates the previous subscription immediately. */
+  default void onQuoteState(
+      String id, PositionPrice price, org.jdkxx.trader.domain.QuoteRecovery state) {
+    if (price != null) onPositionPrice(price);
+  }
+
   /** A lost session invalidates prices even if the account intent survives. */
   default void onPricesReset() {}
 }

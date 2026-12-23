@@ -107,6 +107,7 @@ public class AccountConfiguration {
       Environment env,
       GatewayRegistry gateways,
       LiveAccountGateway live,
+      org.jdkxx.trader.gateway.PriceHistoryGateway history,
       org.jdkxx.trader.core.marketdata.quotes.MarketSessionService sessions) {
     return new LiveAccountService(
         props,
@@ -114,7 +115,9 @@ public class AccountConfiguration {
         gateways.require(Broker.IBKR),
         live,
         Clock.systemUTC(),
-        sessions::current);
+        sessions::current,
+        sessions::at,
+        history);
   }
 
   /** Holding risk panel (3.5.0, ARCHITECTURE §29): read-only, database only. */

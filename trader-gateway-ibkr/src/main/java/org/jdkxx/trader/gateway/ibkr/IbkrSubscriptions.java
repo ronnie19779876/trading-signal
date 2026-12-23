@@ -3,7 +3,9 @@ package org.jdkxx.trader.gateway.ibkr;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.LongAdder;
 import org.jdkxx.trader.gateway.RequestRejectedException;
+import org.jdkxx.trader.gateway.ibkr.mapper.IbkrAccounts;
 
 /**
  * reqId to handler for standing subscriptions (since 3.0.2, used by the live account). {@link
@@ -19,6 +21,8 @@ final class IbkrSubscriptions {
 
   interface Handler {
     void item(Object item);
+
+    default void dropped() {}
 
     default void end() {}
 
@@ -56,17 +60,40 @@ final class IbkrSubscriptions {
     return handlers.size();
   }
 
+  final LongAdder last = new LongAdder(),
+      close = new LongAdder(),
+      time = new LongAdder(),
+      detail = new LongAdder(),
+      discarded = new LongAdder(),
+      rejected = new LongAdder();
+
   void item(int id, Object item) {
+    if (item instanceof IbkrAccounts.TickRow t) {
+      if (t.field() == 4) last.increment();
+      if (t.field() == 9) close.increment();
+    } else if (item instanceof IbkrAccounts.TradeTimeRow) time.increment();
+    else if (item instanceof IbkrAccounts.TradeDetailRow) detail.increment();
     Handler h = handlers.get(id);
+    if (h == null) discarded.increment();
     if (h != null) {
-      run(() -> h.item(item));
+      run(
+          () -> {
+            if (handlers.get(id) == h) h.item(item);
+            else {
+              discarded.increment();
+              h.dropped();
+            }
+          });
     }
   }
 
   void end(int id) {
     Handler h = handlers.get(id);
     if (h != null) {
-      run(h::end);
+      run(
+          () -> {
+            if (handlers.get(id) == h) h.end();
+          });
     }
   }
 
@@ -75,11 +102,15 @@ final class IbkrSubscriptions {
    *     caller need not treat it as a system message)
    */
   boolean error(int id, RequestRejectedException e) {
+    rejected.increment();
     Handler h = handlers.get(id);
     if (h == null) {
       return false;
     }
-    run(() -> h.error(e));
+    run(
+        () -> {
+          if (handlers.get(id) == h) h.error(e);
+        });
     return true;
   }
 
