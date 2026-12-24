@@ -82,8 +82,7 @@ class FutuQuotesTest {
     assertThat(after.referenceClose()).isEqualByComparingTo("357.01");
 
     Quote overnight = FutuQuotes.toQuote(preMarketSample(), MarketSession.OVERNIGHT, Instant.EPOCH);
-    assertThat(overnight.referenceClose()).as("夜盘没有独立子结构时使用正常收盘价").isEqualByComparingTo("357.01");
-    assertThat(overnight.price()).isEqualByComparingTo("357.01");
+    assertThat(overnight.referenceClose()).as("夜盘没有独立子结构时退回盘后").isEqualByComparingTo("357.01");
 
     Quote rth = FutuQuotes.toQuote(preMarketSample(), MarketSession.RTH, Instant.EPOCH);
     assertThat(rth.referenceClose()).as("常规时段就是券商的昨收").isEqualByComparingTo("355.0");
@@ -103,7 +102,7 @@ class FutuQuotesTest {
     assertThat(FutuQuotes.session(null, et)).isEqualTo(MarketSession.PRE);
     assertThat(FutuQuotes.session("Whatever", et.withHour(10))).isEqualTo(MarketSession.RTH);
     assertThat(FutuQuotes.session(null, et.withHour(17))).isEqualTo(MarketSession.AFTER);
-    assertThat(FutuQuotes.session(null, et.withHour(22))).isEqualTo(MarketSession.OVERNIGHT);
+    assertThat(FutuQuotes.session(null, et.withHour(22))).isEqualTo(MarketSession.CLOSED);
     assertThat(FutuQuotes.session(null, et.plusDays(2).withHour(10)))
         .isEqualTo(MarketSession.CLOSED); // Saturday
   }

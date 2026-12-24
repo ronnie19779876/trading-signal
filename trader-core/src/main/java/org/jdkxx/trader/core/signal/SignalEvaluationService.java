@@ -12,10 +12,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.core.marketdata.bars.SettledCutoff;
 import org.jdkxx.trader.core.marketdata.jobs.JobContext;
-import org.jdkxx.trader.core.marketdata.jobs.JobWindow;
 import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
 import org.jdkxx.trader.core.signal.ai.AiVetoService;
 import org.jdkxx.trader.domain.DailyBar;
@@ -118,9 +116,23 @@ public class SignalEvaluationService {
    * so the budget went out alphabetically - on quadruple witching (2026-09-18) there were 51
    * candidates, the budget ran out at the G's, and holding IBKR was skipped for budget.
    */
+  Map<Long, InstrumentRow> targets() {
+    return targets(scope.universe());
+  }
+
+  /**
+   * Targets that should have been evaluated on a given day: constituents valid on that day plus the
+   * pool (the pool has no history, so the current one is used) minus benchmarks. Used by the audit
+   * coverage check - after the weekend sync changes the constituents, the current list differs from
+   * the one used on the previous trading day (2026-10-12 measured: 3 added and 2 removed on 10-10;
+   * comparing the 518 evaluations of 10-09 against today's 519 names falsely reported "fewer than
+   * targets").
+   */
   Map<Long, InstrumentRow> targetsOn(LocalDate d) {
-    // The pool has no history. Even LIVE can refer to Friday after a weekend index sync.
-    List<InstrumentRow> universe = scope.universeOn(d);
+    return targets(scope.universeOn(d));
+  }
+
+  private Map<Long, InstrumentRow> targets(List<InstrumentRow> universe) {
     Map<Long, InstrumentRow> byId = new HashMap<>();
     universe.forEach(r -> byId.put(r.id(), r));
     scope.candidates().forEach(r -> byId.put(r.id(), r));
@@ -144,25 +156,6 @@ public class SignalEvaluationService {
   }
 
   public String run(JobContext ctx, LocalDate asOf) {
-    return run(ctx, asOf, null);
-  }
-
-  Map<Long, InstrumentRow> pending(LocalDate d, Map<Long, SignalEvaluationRow> existing) {
-    var targets = targetsOn(d);
-    var restored = evaluations.staleButNowHasBar(d, th.version());
-    targets
-        .entrySet()
-        .removeIf(
-            entry -> {
-              var old = existing.get(entry.getKey());
-              return old != null
-                  && !restored.contains(entry.getKey())
-                  && !"SKIPPED_REHAB_NOT_READY".equals(old.status());
-            });
-    return targets;
-  }
-
-  String run(JobContext ctx, LocalDate asOf, Map<Long, InstrumentRow> pending) {
     LocalDate settled = cutoff.current();
     if (asOf.isAfter(settled)) {
       throw new IllegalStateException("判定日 " + asOf + " 晚于收盘落定的交易日 " + settled);
@@ -185,18 +178,9 @@ public class SignalEvaluationService {
             : weekdaysAfter(asOf, th.validityDays());
     Set<LocalDate> calendarSet = new HashSet<>(calendar);
 
-    Map<Long, InstrumentRow> targets = pending == null ? targetsOn(asOf) : pending;
-    if (pending == null && "LIVE".equals(origin)) {
-      var existing = evaluations.byInstrumentOn(asOf, th.version());
-      targets
-          .keySet()
-          .removeIf(
-              id -> existing.containsKey(id) && "EVALUATED".equals(existing.get(id).status()));
-    }
-    var boundary = cutoff.rehabBoundary(asOf);
-    int unready = 0;
+    Map<Long, InstrumentRow> targets = targets();
     boolean aiOn = ai != null && ai.enabledFor(origin);
-    AiContext aiContext = new AiContext(aiOn, aiOn ? ai.deadlineFor(ctx) : null);
+    AiContext aiContext = new AiContext(aiOn, aiOn ? ai.jobDeadline() : null);
     Map<Long, PoolRole> roles = scope.roles();
     Map<Long, SignalEvaluationRow> previous = evaluations.byInstrumentOn(previousDay, th.version());
     Map<Long, LocalDate> lastSignals = signals.lastSignalDatesBefore(asOf, th.version());
@@ -207,65 +191,23 @@ public class SignalEvaluationService {
     int created = 0;
     int poolSignals = 0;
     int failed = 0;
+    int done = 0;
     List<InstrumentRow> all = List.copyOf(targets.values());
     // Fetch and write evaluation rows in batches: from the dev instance over the tunnel, one round
     // trip per instrument took more than four minutes
     for (int start = 0; start < all.size() && !ctx.cancelled(); start += BATCH) {
-      if (JobWindow.stop(ctx, 120)) {
-        ctx.partial("评估预算不足");
-        break;
-      }
       List<InstrumentRow> batch = all.subList(start, Math.min(all.size(), start + BATCH));
       Map<Long, org.jdkxx.trader.domain.Instrument> instruments = new LinkedHashMap<>();
       batch.forEach(r -> instruments.put(r.id(), r.instrument()));
       // Bars start one look-back window before the previous trading day: the edge may need to
       // recompute that day
-      var evidence = rehabs.fetchedAt(instruments.keySet());
-      instruments
-          .keySet()
-          .removeIf(id -> !evidence.containsKey(id) || !evidence.get(id).isAfter(boundary));
       Map<Long, List<DailyBar>> barsById =
           bars.findMany(instruments, previousDay.minusDays(th.windowCalendarDays()), asOf);
       Map<Long, List<RehabFactor>> factorsById = rehabs.findMany(instruments);
       List<SignalEvaluationRow> plain = new ArrayList<>();
       for (InstrumentRow row : batch) {
-        if (JobWindow.stop(ctx, 120)) {
-          ctx.partial("评估预算不足，保留账本结算时间");
-          break;
-        }
         try {
           String role = roleOf(roles.get(row.id()));
-          var fetched = evidence.get(row.id());
-          if (!instruments.containsKey(row.id())) {
-            var skip = SentinelEvaluation.Status.SKIPPED_REHAB_NOT_READY;
-            plain.add(
-                new SignalEvaluationRow(
-                    row.id(),
-                    row.symbol(),
-                    asOf,
-                    th.version(),
-                    skip.name(),
-                    "复权未就绪，需晚于 " + boundary + "，最近成功 " + (fetched == null ? "从未" : fetched),
-                    null,
-                    null,
-                    0,
-                    null,
-                    role,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    "",
-                    null,
-                    ctx.id(),
-                    null,
-                    fetched));
-            statuses.merge(skip, 1, Integer::sum);
-            unready++;
-            continue;
-          }
           Result r =
               evaluate(
                   row,
@@ -282,8 +224,7 @@ public class SignalEvaluationService {
                   expiresOn,
                   ctx.id(),
                   plain,
-                  aiContext,
-                  fetched);
+                  aiContext);
           statuses.merge(r.evaluation().status(), 1, Integer::sum);
           if (r.outcome() != null) {
             outcomes.merge(r.outcome(), 1, Integer::sum);
@@ -306,11 +247,12 @@ public class SignalEvaluationService {
     if (failed > 0) {
       ctx.partial(failed + " 只评估失败（见日志）");
     }
-    if (unready > 0) ctx.partial(unready + " 只复权未就绪");
     int expired = signals.expire(asOf);
     ctx.progress("重算纸面账本");
-    String ledgerNote = updateLedger(ctx, asOf);
-    String note = scopeNote(asOf);
+    SignalLedgerService.Summary l = ledger.update(asOf);
+    if (l.failed() > 0) {
+      ctx.partial("账本 " + l.failed() + " 条信号重算失败（见日志）");
+    }
     return "评估 "
         + asOf
         + (origin.equals("BACKFILL") ? "（补跑）" : "")
@@ -326,9 +268,11 @@ public class SignalEvaluationService {
         + poolSignals
         + "）；过期 "
         + expired
-        + " 条；"
-        + ledgerNote
-        + (note.isEmpty() ? "" : "；" + note);
+        + " 条；账本重算 "
+        + l.updated()
+        + " 条、本次平仓 "
+        + l.closed()
+        + " 条";
   }
 
   record Result(SentinelEvaluation evaluation, Outcome outcome, boolean createdSignal) {}
@@ -355,8 +299,7 @@ public class SignalEvaluationService {
       LocalDate expiresOn,
       Long jobRunId,
       List<SignalEvaluationRow> plain,
-      AiContext aiContext,
-      java.time.Instant fetched) {
+      AiContext aiContext) {
     SignalInputs.Prepared p = SignalInputs.prepare(raw, factors, calendarSet, asOf, th);
     SentinelEvaluation e =
         p.skipped() != null ? p.skipped() : SentinelEvaluator.evaluate(p.bars(), asOf, th);
@@ -414,8 +357,7 @@ public class SignalEvaluationService {
             p.fingerprint(),
             detail == null ? null : write(detail),
             jobRunId,
-            null,
-            fetched);
+            null);
 
     if (outcome != Outcome.SIGNAL && outcome != Outcome.BLOCKED_BY_AI) {
       plain.add(evaluationRow);
@@ -588,33 +530,5 @@ public class SignalEvaluationService {
             .map(en -> en.getKey().name() + " " + en.getValue())
             .reduce((a, b) -> a + "、" + b)
             .orElse("");
-  }
-
-  String scopeNote(LocalDate d) {
-    List<String> indexes = scope.approximatedOn(d);
-    return indexes.isEmpty() ? "" : String.join("、", indexes) + " 判定日早于首次同步，按首次名单近似";
-  }
-
-  String updateLedger(JobContext ctx, LocalDate date) {
-    if (ctx.cancelled()) {
-      ctx.partial("账本未执行，作业已取消或到期");
-      return "账本未执行";
-    }
-    var l = ctx instanceof JobWindow ? ledger.update(date, ctx::cancelled) : ledger.update(date);
-    if (l.failed() > 0) ctx.partial("账本 " + l.failed() + " 条信号重算失败（见日志）");
-    if (l.waiting() > 0) ctx.partial("账本 " + l.waiting() + " 条信号等待数据或时间不足");
-    return "账本重算 "
-        + l.updated()
-        + " 条、本次平仓 "
-        + l.closed()
-        + " 条，等待数据 "
-        + l.waiting()
-        + " 条，失败 "
-        + l.failed()
-        + " 条";
-  }
-
-  Map<Long, RehabReadiness.Issue> ledgerIssues(LocalDate d) {
-    return ledger.issues(d);
   }
 }

@@ -16,13 +16,6 @@ import org.jdkxx.trader.domain.selection.SplitAdjustedBar;
 public interface PriceHistoryGateway {
 
   /**
-   * Single SMART contract/day. Empty means no pacing permit was consumed by this caller. A sent
-   * request has a 15 second registry timeout and cancels at the broker.
-   */
-  java.util.Optional<CompletableFuture<List<SplitAdjustedBar>>> tryHoldingBar(
-      long conId, LocalDate day);
-
-  /**
    * @param conId IBKR contract id (resolve it first with {@link ReferenceDataGateway#lookup})
    * @param from first day (inclusive)
    * @param to last day (inclusive)

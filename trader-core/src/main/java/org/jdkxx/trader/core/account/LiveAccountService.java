@@ -5,7 +5,6 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -14,23 +13,18 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.jdkxx.trader.domain.AccountPnl;
 import org.jdkxx.trader.domain.AccountRef;
 import org.jdkxx.trader.domain.AccountSummary;
-import org.jdkxx.trader.domain.MarketSession;
 import org.jdkxx.trader.domain.Position;
 import org.jdkxx.trader.domain.PositionPnl;
 import org.jdkxx.trader.domain.PositionPrice;
-import org.jdkxx.trader.domain.QuoteRecovery;
-import org.jdkxx.trader.domain.SessionClock;
 import org.jdkxx.trader.gateway.BrokerGateway;
 import org.jdkxx.trader.gateway.GatewayException;
 import org.jdkxx.trader.gateway.GatewayState;
 import org.jdkxx.trader.gateway.LiveAccountGateway;
 import org.jdkxx.trader.gateway.LiveAccountListener;
-import org.jdkxx.trader.gateway.PriceHistoryGateway;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -120,31 +114,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
       BigDecimal unrealizedPnl,
       BigDecimal portfolioPct,
       boolean cashEquivalent,
-      Instant updatedAt,
-      Instant lastReceivedAt,
-      Instant lastTradeAt,
-      Instant closeReceivedAt,
-      Integer marketDataType,
-      org.jdkxx.trader.domain.MarketSession priceSession,
-      org.jdkxx.trader.domain.PriceStatus priceStatus,
-      boolean referenceReady,
-      Instant pnlReceivedAt,
-      MarketSession lastTradeSession,
-      LocalDate referenceDate,
-      HoldingReferences.Status referenceStatus,
-      HoldingReferences.Source referenceSource,
-      BigDecimal rawClose,
-      Instant closeChangedAt,
-      PositionPrice.Evidence tradeEvidenceSource,
-      String priceReason,
-      HoldingReferences.Reason referenceReason,
-      Instant referenceCheckedAt,
-      int referenceRetryCount,
-      Instant referenceNextRetryAt,
-      Instant referenceConflictSince,
-      HoldingReferences.Basis referenceBasis,
-      String quoteConnectionState,
-      QuoteRecovery quoteRecovery) {}
+      Instant updatedAt) {}
 
   public record LiveView(
       Status status,
@@ -163,11 +133,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
   private final BrokerGateway broker;
   private final LiveAccountGateway live;
   private final Clock clock;
-  private final java.util.function.Supplier<SessionClock.View> sessions;
   private final ScheduledExecutorService idle;
-  private final ScheduledExecutorService historyWorker;
-  private final Function<Instant, SessionClock.View> calendar;
-  private final HoldingReferences references;
 
   private volatile String accountId;
   private volatile Instant lastAccess = Instant.EPOCH;
@@ -177,7 +143,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
   private volatile List<Position> positions;
   private volatile Instant positionsAt;
   private final Map<String, PositionPnl> singles = new ConcurrentHashMap<>();
-
+  private final Map<String, PositionPrice> prices = new ConcurrentHashMap<>();
   private volatile String lastError;
 
   /**
@@ -191,16 +157,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
       String configuredAccount,
       BrokerGateway broker,
       LiveAccountGateway live,
-      Clock clock,
-      java.util.function.Supplier<SessionClock.View> sessions,
-      Function<Instant, SessionClock.View> calendar,
-      PriceHistoryGateway history) {
-    this.sessions = sessions;
-    this.calendar = calendar;
-    references = new HoldingReferences(clock, history, sessions);
-    historyWorker =
-        Executors.newSingleThreadScheduledExecutor(
-            Thread.ofPlatform().daemon().name("holding-reference").factory());
+      Clock clock) {
     this.props = props;
     this.configuredAccount = configuredAccount;
     this.broker = broker;
@@ -213,14 +170,14 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
               t.setDaemon(true);
               return t;
             });
-    historyWorker.scheduleWithFixedDelay(this::refreshReferences, 2, 2, TimeUnit.SECONDS);
     idle.scheduleWithFixedDelay(this::stopIfIdle, 30, 30, TimeUnit.SECONDS);
   }
 
   /**
    * Reads the real-time account once. The first read (or the first after an idle unsubscribe)
-   * starts the subscription and returns WARMING. Every read refreshes the idle timer. Concurrent
-   * first reads serialize subscription startup so that a late reader cannot erase the first prices.
+   * starts the subscription and returns WARMING. Every read refreshes the idle timer. Two
+   * concurrent first reads may both call {@code startLive}; the adapter handles that idempotently
+   * on its dispatch thread.
    */
   public LiveView view() {
     lastAccess = clock.instant();
@@ -239,8 +196,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
   /**
    * @return the failure reason; null on success
    */
-  private synchronized String start() {
-    if (live.liveActive()) return null;
+  private String start() {
     if (broker.status().state() != GatewayState.CONNECTED) {
       return "盈透网关未连接：" + broker.status().detail();
     }
@@ -269,7 +225,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
    * live subscriptions (P&amp;L, positions, quotes) and detaches the listener; the resident
    * account-summary subscription stays, because cancelling it would not give the slot back (§20.7).
    */
-  synchronized void stopIfIdle() {
+  void stopIfIdle() {
     try {
       if (live.liveActive()
           && Duration.between(lastAccess, clock.instant()).toMinutes() >= IDLE_MINUTES) {
@@ -282,35 +238,13 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
     }
   }
 
-  public HoldingReferences.Diagnostics diagnostics() {
-    var ps = positions;
-    return references.diagnostics(
-        ps == null
-            ? List.of()
-            : positionRows(ps, null, broker.status().state() == GatewayState.CONNECTED),
-        broker.status().state().name(),
-        live.quoteLink());
-  }
-
-  void refreshReferences() {
-    try {
-      var ps = positions;
-      if (ps != null
-          && !ps.isEmpty()
-          && live.liveActive()
-          && broker.status().state() == GatewayState.CONNECTED) references.poll(ps);
-    } catch (RuntimeException ex) {
-      log.warn("持仓前收检查失败 {}", ex.getClass().getSimpleName());
-    }
-  }
-
   private void clear() {
     summary = null;
     pnl = null;
     positions = null;
     positionsAt = null;
     singles.clear();
-    references.reset();
+    prices.clear();
     lastError = null;
     lastErrorWhat = null;
   }
@@ -334,7 +268,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
           default -> null;
         };
     List<LivePosition> rows =
-        ps == null ? List.of() : positionRows(ps, s == null ? null : s.netLiquidation(), connected);
+        ps == null ? List.of() : positionRows(ps, s == null ? null : s.netLiquidation());
     return new LiveView(
         status,
         detail,
@@ -348,11 +282,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
         lastError);
   }
 
-  private List<LivePosition> positionRows(
-      List<Position> ps, BigDecimal netLiquidation, boolean connected) {
-    var link = live.quoteLink();
-    String linkState = link == null ? null : link.state();
-    var view = sessions.get();
+  private List<LivePosition> positionRows(List<Position> ps, BigDecimal netLiquidation) {
     Set<String> cash =
         props.cashEquivalents().stream()
             .map(AccountPositions::normalize)
@@ -360,20 +290,12 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
     List<LivePosition> out = new ArrayList<>();
     for (Position q : ps) {
       PositionPnl v = singles.get(q.brokerRef());
-      var snapshot = references.snapshot(q, view, connected);
-      PositionPrice px = snapshot.price();
+      PositionPrice px = prices.get(q.brokerRef());
       String symbol = AccountPositions.normalize(q.symbol());
       BigDecimal last = px == null ? null : px.last();
-      var ref = snapshot.reference();
-      BigDecimal prior = ref.value();
+      BigDecimal prior = px == null ? null : px.priorClose();
       BigDecimal value = v == null ? null : cents(v.marketValue());
-      var quality = HoldingPriceQuality.assess(px, view, connected);
-      boolean ready = quality.verified() && ref.status() == HoldingReferences.Status.CONFIRMED;
-      BigDecimal change = ready ? last.subtract(prior) : null;
-      MarketSession traded =
-          px == null || px.lastTradeAt() == null
-              ? MarketSession.UNKNOWN
-              : calendar.apply(px.lastTradeAt()).ibkrSession();
+      BigDecimal change = last == null || prior == null ? null : last.subtract(prior);
       out.add(
           new LivePosition(
               symbol,
@@ -387,38 +309,14 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
               prior,
               cents(change),
               change == null ? null : percent(change, prior),
-              px == null ? null : px.lastReceivedAt(),
+              px == null ? null : px.receivedAt(),
               px != null && px.delayed(),
               value,
               v == null ? null : cents(v.daily()),
               v == null ? null : cents(v.unrealized()),
               value == null || netLiquidation == null ? null : percent(value, netLiquidation),
               cash.contains(symbol),
-              v == null ? null : v.receivedAt(),
-              px == null ? null : px.lastReceivedAt(),
-              px == null ? null : px.lastTradeAt(),
-              px == null ? null : px.closeReceivedAt(),
-              px == null ? null : px.marketDataType(),
-              quality.session(),
-              quality.status(),
-              ready,
-              v == null ? null : v.receivedAt(),
-              traded,
-              view.lastRegularTradeDate(),
-              ref.status(),
-              ref.source(),
-              px == null ? null : px.priorClose(),
-              px == null ? null : px.closeChangedAt(),
-              px == null ? PositionPrice.Evidence.NONE : px.tradeEvidenceSource(),
-              quality.reason(px, view),
-              ref.reason(),
-              ref.checkedAt(),
-              ref.retries(),
-              ref.next(),
-              ref.conflictSince(),
-              ref.basis(),
-              linkState,
-              snapshot.recovery()));
+              v == null ? null : v.receivedAt()));
     }
     return out;
   }
@@ -486,7 +384,7 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
     positionsAt = clock.instant();
     Set<String> refs = list.stream().map(Position::brokerRef).collect(Collectors.toSet());
     singles.keySet().retainAll(refs); // positions that were closed are no longer shown
-    references.retain(refs);
+    prices.keySet().retainAll(refs);
   }
 
   @Override
@@ -496,15 +394,8 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
   }
 
   @Override
-  public void onQuoteState(String id, PositionPrice price, QuoteRecovery state) {
-    references.update(id, price, state);
-    if (price != null && price.priorClose() != null && price.lastTradeAt() != null)
-      recovered("持仓行情");
-  }
-
-  @Override
   public void onPositionPrice(PositionPrice p) {
-    references.accept(p);
+    prices.put(p.brokerRef(), p);
     recovered("持仓行情");
   }
 
@@ -529,15 +420,9 @@ public class LiveAccountService implements LiveAccountListener, AutoCloseable {
 
   @Override
   public void close() {
-    historyWorker.shutdownNow();
     idle.shutdownNow();
     if (live.liveActive()) {
       live.stopLive();
     }
-  }
-
-  @Override
-  public void onPricesReset() {
-    references.reset();
   }
 }

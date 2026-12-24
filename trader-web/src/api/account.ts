@@ -144,8 +144,6 @@ export interface LivePnl {
 }
 
 export interface LivePosition {
-  quoteConnectionState?: string | null
-  quoteRecovery?: QuoteRecovery | null
   symbol: string
   conId: string
   securityType: string | null
@@ -164,28 +162,6 @@ export interface LivePosition {
   lastAt: string | null
   /** true = IBKR fell back to delayed market data */
   lastDelayed: boolean
-  priceSession: import('./quotes').MarketSession
-  priceStatus: import('./quotes').PriceStatus
-  referenceReady: boolean
-  lastTradeSession: import('./quotes').MarketSession
-  referenceDate: string | null
-  referenceStatus: 'CONFIRMED' | 'PENDING' | 'MISSING' | 'MISMATCH' | 'STALE'
-  referenceSource: 'IBKR_CLOSE' | 'IBKR_VERIFIED_CLOSE' | null
-  tradeEvidenceSource: 'LAST_TIMESTAMP' | 'PRICE_FIRST' | 'RT_TRADE_VOLUME' | 'NONE'
-  priceReason: string
-  referenceReason: string
-  referenceCheckedAt: string | null
-  referenceRetryCount: number
-  referenceNextRetryAt: string | null
-  referenceConflictSince: string | null
-  referenceBasis: 'UNKNOWN' | 'MATCHED' | 'CONFLICT'
-  rawClose: number | null
-  closeChangedAt: string | null
-  marketDataType: number | null
-  lastReceivedAt: string | null
-  lastTradeAt: string | null
-  closeReceivedAt: string | null
-  pnlReceivedAt: string | null
   /** The next three fields come from IBKR's per-position P&L */
   marketValue: number | null
   dailyPnl: number | null
@@ -321,64 +297,7 @@ export interface AddCheck {
   rules: { rule: 'TREND' | 'EARNINGS_WINDOW' | 'LOSS_BUDGET' | 'NO_AVERAGING_DOWN'; status: 'PASS' | 'FAIL' | 'SKIPPED'; detail: string }[]
 }
 
-export interface QuoteRecovery {
-  symbol: string
-  subscriptionMode: 'ENHANCED' | 'PLAIN'
-  subscriptionGeneration: number
-  subscriptionAttempt: number
-  lastReceived: boolean
-  closeReceived: boolean
-  timestampReceived: boolean
-  tradeDetailReceived: boolean
-  firstLastLatencyMs: number | null
-  firstCloseLatencyMs: number | null
-  firstTimestampLatencyMs: number | null
-  firstDetailLatencyMs?: number | null
-  pairingStatus: LivePosition['tradeEvidenceSource']
-  recoveryStatus: 'LOADING' | 'READY' | 'WAITING' | 'RECOVERING' | 'RECOVERED' | 'DEGRADED' | 'COOLDOWN' | 'RESTRICTED'
-  recoveryReason: string
-  nextRetryAt: string | null
-  droppedCallbacks: number
-}
-
-export interface QuoteLink {
-  state: string
-  generation: number
-  rebuilds: number
-  remaining: number
-  reason: string | null
-  connectedAt: string | null
-  farmReadyAt: string | null
-  firstSentAt: string | null
-  nextRetryAt: string | null
-  lastTicks: number
-  closeTicks: number
-  timeTicks: number
-  detailTicks: number
-  discarded: number
-  rejected: number
-}
-
-export interface QuoteDiagnostics {
-  accountState?: string
-  quoteLink?: QuoteLink
-  rawCloses?: number
-  tradeTimes?: number
-  quotes?: QuoteRecovery[]
-  holdings: number
-  verifiedPrices: number
-  confirmedCloses: number
-  missingTimes: number
-  conflicts: number
-  queued: number
-  inFlight: boolean
-  deferred: number
-  lastDurationMs: number
-  lastFailure: string | null
-}
-
 export const accountApi = {
-  quoteDiagnostics: async () => (await http.get<QuoteDiagnostics>('/api/account/quote-diagnostics')).data,
   /** The first read starts the subscription (WARMING); it unsubscribes automatically after 5 minutes without readers. */
   live: async () => (await http.get<LiveView>('/api/account/live')).data,
   latest: async () => (await http.get<SnapshotView>('/api/account/snapshots/latest')).data,

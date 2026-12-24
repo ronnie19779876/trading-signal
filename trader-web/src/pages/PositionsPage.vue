@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import HoldingPrice from '../components/HoldingPrice.vue'
-import { holdingQuote, holdingSource } from '../lib/holdingQuote'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
@@ -55,7 +53,7 @@ const rows = computed<PositionRow[]>(() => {
         change: p.change,
         changePct: p.changePct,
         priceAt: p.lastAt,
-        ...holdingQuote(p),
+        priceDelayed: p.lastDelayed,
         marketValue: p.marketValue,
         dailyPnl: p.dailyPnl,
         unrealizedPnl: p.unrealizedPnl,
@@ -71,7 +69,7 @@ const rows = computed<PositionRow[]>(() => {
         change: null,
         changePct: null,
         priceAt: null,
-        priceLabel: '', priceHint: '',
+        priceDelayed: false,
         marketValue: p.marketValue,
         dailyPnl: null,
         unrealizedPnl: p.unrealizedPnl,
@@ -184,7 +182,7 @@ onBeforeUnmount(() => {
             <span v-else class="muted">等待盈透推送…</span>
           </div>
           <span class="panel__grow" />
-          <span class="panel__src" :class="{ disconnected: live?.status === 'DISCONNECTED' }">{{ holdingSource(live?.status) }} · 持仓 {{ timeEt(live?.positionsUpdatedAt) }} ET · 盈亏 {{ timeEt(live?.pnl?.updatedAt) }} ET</span>
+          <span class="panel__src">盈透实时 · 持仓 {{ timeEt(live?.positionsUpdatedAt) }} ET · 盈亏 {{ timeEt(live?.pnl?.updatedAt) }} ET</span>
         </template>
         <template v-else>
           <div class="summary__item">
@@ -193,7 +191,7 @@ onBeforeUnmount(() => {
           </div>
           <span class="panel__grow" />
           <span class="panel__src">
-            {{ holdingSource(live?.status) }}，显示
+            盈透实时暂不可用<template v-if="live?.status === 'WARMING'">（正在订阅…）</template>，显示
             {{ view ? view.snapshot.asOfDate + ' 收盘快照' : '—（还没有快照）' }}
           </span>
         </template>
@@ -228,11 +226,11 @@ onBeforeUnmount(() => {
               <td class="r num">{{ money(r.averageCost) }}</td>
               <td v-if="source === 'LIVE'" class="r num">{{ money(r.costBasis) }}</td>
               <td class="r num">
-                <HoldingPrice :price="r.price" :label="r.priceLabel" :hint="r.priceHint" />
+                {{ num(r.price) }}<span v-if="r.priceDelayed" class="stamp">延迟</span>
               </td>
               <template v-if="source === 'LIVE'">
-                <td class="r num" :title="r.priceHint" :class="trend(r.change)">{{ signedNum(r.change) }}</td>
-                <td class="r num" :title="r.priceHint" :class="trend(r.changePct)">{{ r.changePct === null ? '—' : signedNum(r.changePct) + '%' }}</td>
+                <td class="r num" :class="trend(r.change)">{{ signedNum(r.change) }}</td>
+                <td class="r num" :class="trend(r.changePct)">{{ r.changePct === null ? '—' : signedNum(r.changePct) + '%' }}</td>
               </template>
               <td class="r num">{{ money(r.marketValue) }}</td>
               <td v-if="source === 'LIVE'" class="r num" :class="trend(r.dailyPnl)">{{ signed(r.dailyPnl) }}</td>
@@ -260,7 +258,7 @@ onBeforeUnmount(() => {
         </table>
       </div>
       <p v-if="source === 'LIVE'" class="panel__foot">
-        最新价与前收来自盈透行情，市值、当日盈亏、浮动盈亏来自盈透逐只盈亏；涨跌 = 最新价 − 前收，时段或基准待确认时留空，成本 = 成本价 × 数量，占组合 = 市值 ÷ 净值，与盈透 App 同口径。
+        最新价与前收来自盈透行情，市值、当日盈亏、浮动盈亏来自盈透逐只盈亏；涨跌 = 最新价 − 前收，成本 = 成本价 × 数量，占组合 = 市值 ÷ 净值，与盈透 App 同口径。
         按市值从大到小，现金工具排最后。
       </p>
       <p v-else class="panel__foot">收盘价与市值是快照当晚按收盘价的估值。</p>
@@ -271,7 +269,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.disconnected { color: var(--el-color-warning); }
 .summary { display: flex; align-items: baseline; gap: 28px; flex-wrap: wrap; }
 .summary__item { display: flex; align-items: baseline; gap: 8px; }
 .summary__item label { font-size: 12px; color: var(--el-text-color-secondary); }
@@ -280,6 +277,10 @@ onBeforeUnmount(() => {
 .name { margin-left: 8px; font-size: 12px; color: var(--el-text-color-secondary); }
 .tag { margin-left: 6px; }
 .muted-cell { color: var(--el-text-color-secondary); }
+.stamp {
+  display: inline-block; margin-left: 3px; font-size: 10px; line-height: 14px; padding: 0 3px; border-radius: 3px;
+  color: var(--el-color-warning); background: var(--el-color-warning-light-9);
+}
 tr.picked td { background: var(--el-color-primary-light-9); }
 .next-warn { color: var(--el-color-warning-dark-2); font-weight: 600; }
 </style>

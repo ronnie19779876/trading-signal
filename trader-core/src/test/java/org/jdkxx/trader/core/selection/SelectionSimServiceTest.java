@@ -19,17 +19,11 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import org.jdkxx.trader.core.marketdata.bars.DeepBackfillService;
-import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
-import org.jdkxx.trader.core.marketdata.jobs.JobBody;
 import org.jdkxx.trader.core.marketdata.jobs.JobContext;
-import org.jdkxx.trader.core.marketdata.jobs.JobService;
 import org.jdkxx.trader.domain.DailyBar;
 import org.jdkxx.trader.domain.Instrument;
 import org.jdkxx.trader.domain.Market;
-import org.jdkxx.trader.domain.RehabFactor;
 import org.jdkxx.trader.domain.SecurityType;
 import org.jdkxx.trader.storage.marketdata.DailyBarRepository;
 import org.jdkxx.trader.storage.marketdata.InstrumentRepository;
@@ -49,7 +43,6 @@ class SelectionSimServiceTest {
   /** Score date (a Monday) */
   private static final LocalDate D = LocalDate.of(2026, 8, 3);
 
-  private final RehabReadiness readiness = mock(RehabReadiness.class);
   private final SelectionSimRepository sim = mock(SelectionSimRepository.class);
   private final SelectionScoreRepository scores = mock(SelectionScoreRepository.class);
   private final InstrumentRepository instruments = mock(InstrumentRepository.class);
@@ -75,8 +68,6 @@ class SelectionSimServiceTest {
       };
 
   private SelectionSimService service(Instant now) {
-    org.mockito.Mockito.doCallRealMethod().when(sim).setupSnapshot(any());
-    org.mockito.Mockito.doCallRealMethod().when(sim).settle(any(), any());
     when(sim.account())
         .thenReturn(new SelectionSimRepository.Account("sim-v1", BigDecimal.valueOf(500_000), now));
     return new SelectionSimService(
@@ -90,8 +81,7 @@ class SelectionSimServiceTest {
         () -> D.plusDays(30),
         new ObjectMapper().findAndRegisterModules(),
         Clock.fixed(now, ET),
-        ET,
-        readiness);
+        ET);
   }
 
   private static InstrumentRow row(long id, String symbol) {
@@ -145,7 +135,7 @@ class SelectionSimServiceTest {
   void 不在前10名不能加() {
     top(12);
     SelectionSimService s = service(Instant.parse("2026-08-03T23:00:00Z"));
-    assertThatThrownBy(() -> s.add("S11", "x"))
+    assertThatThrownBy(() -> s.add("S11"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("前 10 名");
   }
@@ -161,7 +151,7 @@ class SelectionSimServiceTest {
     when(sim.activeFor(3L)).thenReturn(Optional.empty());
     when(sim.activeCount()).thenReturn(10);
     SelectionSimService s = service(Instant.parse("2026-08-03T23:00:00Z"));
-    assertThatThrownBy(() -> s.add("S3", "x"))
+    assertThatThrownBy(() -> s.add("S3"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("已满");
   }
@@ -209,9 +199,7 @@ class SelectionSimServiceTest {
             BigDecimal.valueOf(96),
             "ATR",
             null,
-            plannedEntry,
-            null,
-            null);
+            plannedEntry);
     return withId(p, id, "S" + id);
   }
 
@@ -272,9 +260,7 @@ class SelectionSimServiceTest {
         t.shadowLastClose(),
         t.cancelReason(),
         t.updatedThrough(),
-        t.updatedAt(),
-        null,
-        null);
+        t.updatedAt());
   }
 
   @Test
@@ -369,9 +355,7 @@ class SelectionSimServiceTest {
                 BigDecimal.ONE,
                 "ATR",
                 null,
-                D.minusDays(29),
-                null,
-                null),
+                D.minusDays(29)),
             9,
             "HELD");
     SimTradeRow heldOpen =
@@ -431,15 +415,8 @@ class SelectionSimServiceTest {
             null,
             null,
             D.plusDays(5),
-            null,
-            null,
             null);
     when(sim.filled()).thenReturn(List.of(heldOpen));
-    when(sim.find(9L)).thenReturn(Optional.of(heldOpen));
-    var heldRow = row(9, "HELD");
-    when(instruments.findById(9L)).thenReturn(Optional.of(heldRow));
-    when(bars.find(eq(heldRow.instrument()), eq(9L), any(), any()))
-        .thenReturn(flat(heldRow.instrument()));
     for (long id : new long[] {1, 2}) {
       InstrumentRow r = row(id, "S" + id);
       when(instruments.findById(id)).thenReturn(Optional.of(r));
@@ -614,9 +591,7 @@ class SelectionSimServiceTest {
         t.shadowLastClose(),
         t.cancelReason(),
         updatedThrough,
-        t.updatedAt(),
-        null,
-        null);
+        t.updatedAt());
   }
 
   private void everyDayIsATradingDay() {
@@ -738,366 +713,5 @@ class SelectionSimServiceTest {
         .startsWith("#2 S2 重算失败：已于 2026-08-04 入场，重算后变成不入场：开盘 90")
         .endsWith("（K 线被删或订正？需人工核对）");
     verify(sim, never()).update(any());
-  }
-
-  @Test
-  void 实际持仓缺复权时冻结账户及待入场资金() {
-    LocalDate d = D.plusDays(2);
-    var held =
-        filled(
-            pending(1, D.plusDays(1), Instant.EPOCH),
-            "OPEN",
-            D.plusDays(1),
-            100,
-            null,
-            null,
-            D.plusDays(1));
-    var pending = pending(2, d, Instant.EPOCH.plusSeconds(1));
-    when(sim.unfinished()).thenReturn(List.of(held, pending));
-    when(readiness.issues(Map.of(1L, D, 2L, D), d))
-        .thenReturn(Map.of(1L, new RehabReadiness.Issue("S1 复权未就绪", true)));
-    var service = service(Instant.EPOCH);
-    service.update(d, ctx);
-    assertThat(partials).singleElement().asString().contains("S1");
-    assertThat(service.stale(d)).isTrue();
-    verify(sim, never()).settle(any(), any());
-    verify(sim, never()).update(any());
-    verify(sim, never()).event(any(), any(), any());
-    verify(sim, never()).upsertEquity(any());
-  }
-
-  @Test
-  void 独立影子缺行情不阻塞其他交易入场() {
-    LocalDate d = D.plusDays(2);
-    var shadow =
-        filled(
-            pending(1, D.plusDays(1), Instant.EPOCH),
-            "CLOSED",
-            D.plusDays(1),
-            100,
-            d,
-            BigDecimal.valueOf(99),
-            D.plusDays(1));
-    var other = pending(2, d, Instant.EPOCH.plusSeconds(1));
-    when(sim.unfinished()).thenReturn(List.of(shadow, other));
-    when(sim.filled()).thenReturn(List.of(shadow));
-    when(sim.find(1L)).thenThrow(new AssertionError("已平仓的实际交易不应再取价"));
-    when(readiness.issues(Map.of(1L, D), d))
-        .thenReturn(Map.of(1L, new RehabReadiness.Issue("S1 缺线", false)));
-    var r = row(2, "S2");
-    when(instruments.findById(2L)).thenReturn(Optional.of(r));
-    var series = new ArrayList<>(flat(r.instrument()));
-    series.add(bar(r.instrument(), d, 100));
-    when(bars.find(eq(r.instrument()), eq(2L), any(), any())).thenReturn(series);
-    when(sim.equity(any(), any()))
-        .thenReturn(
-            List.of(
-                new SelectionSimRepository.EquityRow(
-                    D.plusDays(1), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 1)));
-    everyDayIsATradingDay();
-    var service = service(Instant.EPOCH);
-    service.update(d, ctx);
-    verify(sim).event(eq(2L), eq("FILLED"), any());
-    verify(sim, never()).updateShadow(any());
-    assertThat(partials).isEmpty();
-    assertThat(service.auditChecks(d))
-        .anyMatch(c -> c.name().equals("shadowRehabReady") && !c.critical() && !c.ok());
-  }
-
-  @Test
-  void 延迟两日补算拆股不误止损且与连续结算一致() {
-    LocalDate entry = D.plusDays(1);
-    LocalDate split = D.plusDays(2);
-    LocalDate end = D.plusDays(3);
-    var p = pending(1, entry, Instant.EPOCH);
-    var r = row(1, "S1");
-    when(instruments.findById(1L)).thenReturn(Optional.of(r));
-    var data = new ArrayList<>(flat(r.instrument()));
-    data.add(bar(r.instrument(), split, 51));
-    data.add(bar(r.instrument(), end, 52));
-    when(bars.find(eq(r.instrument()), eq(1L), any(), any()))
-        .thenAnswer(
-            call ->
-                data.stream().filter(b -> !b.tradeDate().isAfter(call.getArgument(3))).toList());
-    var factor =
-        new RehabFactor(
-            r.instrument(),
-            split,
-            new BigDecimal("0.5"),
-            null,
-            null,
-            null,
-            RehabFactor.ACT_SPLIT,
-            null,
-            null,
-            1,
-            2);
-    when(rehabs.find(any(), eq(1L))).thenReturn(List.of(factor));
-    everyDayIsATradingDay();
-    var service = service(Instant.EPOCH);
-    when(sim.unfinished()).thenReturn(List.of(p));
-    service.update(entry, ctx);
-    var initial = ArgumentCaptor.forClass(SimTradeRow.class);
-    verify(sim).update(initial.capture());
-    var held = initial.getValue();
-    when(sim.unfinished()).thenReturn(List.of(held));
-    when(sim.filled()).thenReturn(List.of(held));
-    when(readiness.issues(Map.of(1L, D), split))
-        .thenReturn(Map.of(1L, new RehabReadiness.Issue("S1 未刷新", true)))
-        .thenReturn(Map.of());
-    service.update(split, ctx);
-    verify(sim).update(any());
-    service.update(end, ctx);
-    // Same start, now follow the uninterrupted path, first to the split then to the next close.
-    service.update(split, ctx);
-    var rows = ArgumentCaptor.forClass(SimTradeRow.class);
-    verify(sim, org.mockito.Mockito.times(3)).update(rows.capture());
-    var caughtUp = rows.getAllValues().get(1);
-    var middle = rows.getValue();
-    assertThat(middle.status()).isEqualTo("OPEN");
-    assertThat(middle.lastClose()).isEqualByComparingTo("102");
-    when(sim.unfinished()).thenReturn(List.of(middle));
-    when(sim.filled()).thenReturn(List.of(middle));
-    service.update(end, ctx);
-    var finalRows = ArgumentCaptor.forClass(SimTradeRow.class);
-    verify(sim, org.mockito.Mockito.times(4)).update(finalRows.capture());
-    assertThat(finalRows.getValue()).isEqualTo(caughtUp);
-    assertThat(caughtUp.lastClose()).isEqualByComparingTo("104");
-    assertThat(caughtUp.status()).isEqualTo("OPEN");
-    @SuppressWarnings("unchecked")
-    ArgumentCaptor<List<SelectionSimRepository.EquityRow>> equity =
-        ArgumentCaptor.forClass(List.class);
-    verify(sim, org.mockito.Mockito.times(4)).upsertEquity(equity.capture());
-    assertThat(equity.getValue()).isEqualTo(equity.getAllValues().get(1));
-    when(sim.unfinished()).thenReturn(List.of(caughtUp));
-    when(sim.filled()).thenReturn(List.of(caughtUp));
-    service.update(end, ctx);
-    verify(sim).event(eq(1L), eq("FILLED"), any());
-    verify(sim, never()).event(any(), eq("CLOSED"), any());
-  }
-
-  @Test
-  void 当日已有评分仅补算模拟交易() throws Exception {
-    var jobs = mock(JobService.class);
-    var daily = mock(SelectionDailyService.class);
-    var service = mock(SelectionSimService.class);
-    var deep = mock(DeepBackfillService.class);
-    var facade =
-        new SelectionFacade(jobs, null, null, null, null, null, daily, null, scores, service, deep);
-    var body = ArgumentCaptor.forClass(JobBody.class);
-    when(scores.latestDate(any())).thenReturn(Optional.of(D));
-    when(service.stale(D)).thenReturn(true);
-    facade.catchUp(D, true, Clock.fixed(D.atStartOfDay(ET).toInstant(), ET));
-    verify(jobs).submit(eq(SelectionJobs.SIM_UPDATE), eq("CATCHUP"), body.capture());
-    body.getValue().run(ctx);
-    var order = org.mockito.Mockito.inOrder(deep, service);
-    order.verify(deep).retryMissing(any(), any());
-    order.verify(service).repair(eq(D), any());
-    verify(daily, never()).daily(any(), any());
-  }
-
-  @Test
-  void 后一笔失败时前一笔已算出的成交和事件不写入() {
-    var d = D.plusDays(1);
-    var a = pending(1, d, Instant.EPOCH);
-    var b = pending(2, d, Instant.EPOCH.plusSeconds(1));
-    when(sim.unfinished()).thenReturn(List.of(a, b));
-    var r = row(1, "S1");
-    when(instruments.findById(1L)).thenReturn(Optional.of(r));
-    when(bars.find(eq(r.instrument()), eq(1L), any(), any())).thenReturn(flat(r.instrument()));
-    when(instruments.findById(2L)).thenThrow(new IllegalStateException("读取失败"));
-    everyDayIsATradingDay();
-    service(Instant.EPOCH).update(d, ctx);
-    assertThat(partials).singleElement().asString().contains("读取失败");
-    verify(sim, never()).settle(any(), any());
-    verify(sim, never()).event(any(), any(), any());
-    verify(sim, never()).upsertEquity(any());
-  }
-
-  private SelectionSimService previewFixture() {
-    top(3);
-    everyDayIsATradingDay();
-    var r = row(1, "S1");
-    when(instruments.findById(1L)).thenReturn(Optional.of(r));
-    when(days.isTradingDay(Market.US, D)).thenReturn(true);
-    when(rehabs.fetchedAt(any())).thenReturn(Map.of(1L, D.atTime(17, 0).atZone(ET).toInstant()));
-    var series = new ArrayList<DailyBar>();
-    for (int i = 350; i >= 0; i--)
-      series.add(bar(r.instrument(), D.minusDays(i), 150 + Math.sin(i / 3.0)));
-    when(bars.find(any(), eq(1L), any(), any())).thenReturn(series);
-    return service(D.atTime(19, 0).atZone(ET).toInstant());
-  }
-
-  @Test
-  void staleRehabBlocksPreview() {
-    var svc = previewFixture();
-    when(rehabs.fetchedAt(any())).thenReturn(Map.of(1L, D.atTime(16, 15).atZone(ET).toInstant()));
-    assertThatThrownBy(() -> svc.preview("S1")).hasMessageContaining("复权");
-  }
-
-  @Test
-  void checksAgainOnSubmit() {
-    var svc = previewFixture();
-    var p = svc.preview("S1");
-    when(rehabs.fetchedAt(any())).thenReturn(Map.of());
-    assertThatThrownBy(() -> svc.add("S1", p.setupFingerprint())).hasMessageContaining("复权");
-    verify(sim, never()).insert(any());
-  }
-
-  @Test
-  void staleTokenRejected() {
-    var svc = previewFixture();
-    assertThatThrownBy(() -> svc.add("S1", "old")).hasMessageContaining("重新预览");
-    verify(sim, never()).insert(any());
-  }
-
-  @Test
-  void changedRankRejected() {
-    var svc = previewFixture();
-    var p = svc.preview("S1");
-    when(scores.day(any(), eq(D), any(), any()))
-        .thenReturn(List.of(score(2, "S2", 100), score(1, "S1", 99)));
-    assertThatThrownBy(() -> svc.add("S1", p.setupFingerprint())).hasMessageContaining("重新预览");
-  }
-
-  @Test
-  void timestampOnlyRefreshKeepsConfirmation() {
-    var svc = previewFixture();
-    var p = svc.preview("S1");
-    var fetched = D.atTime(18, 0).atZone(ET).toInstant();
-    when(rehabs.fetchedAt(any())).thenReturn(Map.of(1L, fetched));
-    when(sim.insert(any())).thenReturn(8L);
-    when(sim.find(8L)).thenReturn(Optional.of(pending(8, D.plusDays(1), Instant.EPOCH)));
-    svc.add("S1", p.setupFingerprint());
-    var draft = ArgumentCaptor.forClass(SimTradeRow.class);
-    verify(sim).insert(draft.capture());
-    assertThat(draft.getValue().setupRehabFetchedAt()).isEqualTo(fetched);
-    assertThat(draft.getValue().setupFingerprint()).hasSize(64).isEqualTo(p.setupFingerprint());
-    verify(sim).event(eq(8L), eq("ADDED"), any());
-  }
-
-  @Test
-  void absentScoreBarRejected() {
-    var svc = previewFixture();
-    when(bars.find(any(), eq(1L), any(), any())).thenReturn(List.of());
-    assertThatThrownBy(() -> svc.preview("S1")).hasMessageContaining("无有效成交");
-  }
-
-  @Test
-  void missingCalendarRejected() {
-    var svc = previewFixture();
-    when(days.isTradingDay(Market.US, D)).thenReturn(false);
-    assertThatThrownBy(() -> svc.preview("S1")).hasMessageContaining("日历");
-  }
-
-  @Test
-  void calendarGapBlocksSubmission() {
-    var svc = previewFixture();
-    when(readiness.issues(any(), any()))
-        .thenReturn(Map.of(1L, new RehabReadiness.Issue("缺线", false)));
-    assertThatThrownBy(() -> svc.add("S1", "old")).hasMessageContaining("缺线");
-  }
-
-  @Test
-  void independentShadowWhileActualBlocked() {
-    var d = D.plusDays(3);
-    var shadow =
-        filled(
-            pending(1, D.plusDays(1), Instant.EPOCH),
-            "CLOSED",
-            D.plusDays(1),
-            100,
-            D.plusDays(2),
-            BigDecimal.valueOf(99),
-            D.plusDays(2));
-    when(sim.unfinished()).thenReturn(List.of(shadow, pending(2, d, Instant.EPOCH)));
-    when(readiness.issues(Map.of(2L, D), d))
-        .thenReturn(Map.of(2L, new RehabReadiness.Issue("缺线", false)));
-    var r = row(1, "S1");
-    when(instruments.findById(1L)).thenReturn(Optional.of(r));
-    var data = new ArrayList<>(flat(r.instrument()));
-    data.add(bar(r.instrument(), D.plusDays(2), 101));
-    data.add(bar(r.instrument(), d, 102));
-    when(bars.find(eq(r.instrument()), eq(1L), any(), any())).thenReturn(data);
-    everyDayIsATradingDay();
-    service(Instant.EPOCH).update(d, ctx);
-    verify(sim).updateShadow(any());
-    verify(sim, never()).settle(any(), any());
-  }
-
-  @Test
-  void delayedScoringSubmissionRechecks() throws Exception {
-    var jobs = mock(JobService.class);
-    var daily = mock(SelectionDailyService.class);
-    var simService = mock(SelectionSimService.class);
-    var f =
-        new SelectionFacade(
-            jobs,
-            null,
-            null,
-            null,
-            null,
-            null,
-            daily,
-            null,
-            scores,
-            simService,
-            mock(DeepBackfillService.class));
-    var body = ArgumentCaptor.forClass(JobBody.class);
-    f.catchUp(D, false, Clock.fixed(D.atTime(22, 50).atZone(ET).toInstant(), ET));
-    verify(jobs).submit(eq(SelectionJobs.DAILY), eq("CATCHUP"), body.capture());
-    when(scores.latestDate(any())).thenReturn(Optional.of(D));
-    assertThat(body.getValue().run(ctx)).contains("已齐");
-    verify(daily, never()).daily(any(), any());
-  }
-
-  @Test
-  void priceRevisionChangesToken() {
-    var s = previewFixture();
-    var first = s.preview("S1");
-    var r = row(1, "S1");
-    var data = new ArrayList<DailyBar>();
-    for (int i = 350; i >= 0; i--)
-      data.add(bar(r.instrument(), D.minusDays(i), 150 + Math.sin(i / 3.0) + (i == 340 ? 0.1 : 0)));
-    when(bars.find(any(), eq(1L), any(), any())).thenReturn(data);
-    assertThatThrownBy(() -> s.add("S1", first.setupFingerprint())).hasMessageContaining("重新预览");
-  }
-
-  @Test
-  void expiredSelectionWindowDoesNotScore() throws Exception {
-    var jobs = mock(JobService.class);
-    var daily = mock(SelectionDailyService.class);
-    var f =
-        new SelectionFacade(
-            jobs,
-            null,
-            null,
-            null,
-            null,
-            null,
-            daily,
-            null,
-            scores,
-            mock(SelectionSimService.class),
-            mock(DeepBackfillService.class));
-    var body = ArgumentCaptor.forClass(JobBody.class);
-    f.catchUp(D, false, Clock.fixed(D.atTime(23, 20).atZone(ET).toInstant(), ET));
-    verify(jobs).submit(eq(SelectionJobs.DAILY), eq("CATCHUP"), body.capture());
-    body.getValue().run(ctx);
-    verify(daily, never()).daily(any(), any());
-    assertThat(partials).isNotEmpty();
-  }
-
-  @Test
-  void concurrentRehabRefreshRequiresAnotherPreview() {
-    var svc = previewFixture();
-    var p = svc.preview("S1");
-    org.mockito.Mockito.doThrow(new org.springframework.dao.ConcurrencyFailureException("conflict"))
-        .when(sim)
-        .lockSetup(1L);
-    assertThatThrownBy(() -> svc.add("S1", p.setupFingerprint()))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("重新预览");
-    verify(sim, never()).insert(any());
   }
 }

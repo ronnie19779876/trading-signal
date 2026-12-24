@@ -50,13 +50,6 @@ public interface MarketDataGateway {
 
   CompletableFuture<List<RehabFactor>> rehab(Instrument instrument);
 
-  default CompletableFuture<List<RehabFactor>> rehab(
-      Instrument instrument, java.util.function.BooleanSupplier allowed, boolean slow) {
-    if (!allowed.getAsBoolean())
-      return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException());
-    return rehab(instrument);
-  }
-
   CompletableFuture<List<TradingDay>> tradingDays(Market market, LocalDate from, LocalDate to);
 
   // ------------------------------------------------------------------ real-time quotes (step 2)

@@ -47,8 +47,7 @@ public record SentinelEvaluation(
      * A share-count event in the window lacks its ratio, or an event type that was never verified
      * appeared: the price/volume basis cannot be computed
      */
-    SKIPPED_CORPORATE_ACTION,
-    SKIPPED_REHAB_NOT_READY
+    SKIPPED_CORPORATE_ACTION
   }
 
   public SentinelEvaluation {

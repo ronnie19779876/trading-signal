@@ -1,5 +1,6 @@
 package org.jdkxx.trader.gateway.ibkr;
 
+import com.ib.client.Contract;
 import com.ib.client.EClientSocket;
 import java.time.Duration;
 import java.time.Instant;
@@ -89,30 +90,6 @@ final class IbkrLiveAccount {
   interface Wire {
     Object sessionToken();
 
-    default boolean groupRecoveryAllowed() {
-      return false;
-    }
-
-    default void recoverGroup() {}
-
-    default void changed() {}
-
-    default boolean recoverySend(String key) {
-      return false;
-    }
-
-    default void recoveredSend(String key) {}
-
-    default boolean farmReady() {
-      return true;
-    }
-
-    default IbkrHoldingQuotes.Send tryQuote(Object token, Consumer<EClientSocket> request) {
-      return subscribe("持仓行情", request)
-          ? IbkrHoldingQuotes.Send.SENT
-          : IbkrHoldingQuotes.Send.FAILED;
-    }
-
     int nextId();
 
     boolean subscribe(String what, Consumer<EClientSocket> request);
@@ -150,7 +127,15 @@ final class IbkrLiveAccount {
   private Sub positionsSub;
   private Sub pnlSub;
   private final Map<String, Sub> singles = new LinkedHashMap<>();
-  private final HoldingQuoteBook quotes;
+  private final Map<String, Sub> quotes = new LinkedHashMap<>();
+  private final Map<String, Boolean> delayed = new LinkedHashMap<>();
+
+  /**
+   * Latest last price and previous close per position: they arrive as two separate ticks and are
+   * emitted together.
+   */
+  private final Map<String, java.math.BigDecimal[]> lastAndClose = new LinkedHashMap<>();
+
   private final Map<String, IbkrAccounts.PositionRow> positions = new LinkedHashMap<>();
   private boolean positionsReady;
   private boolean pnlValid;
@@ -173,22 +158,6 @@ final class IbkrLiveAccount {
   private boolean pnlDailySkipLogged;
 
   IbkrLiveAccount(String accountId, LiveAccountListener listener, Wire wire) {
-    this(accountId, listener, wire, new IbkrHoldingQuotes.Budget());
-  }
-
-  IbkrLiveAccount(
-      String accountId, LiveAccountListener listener, Wire wire, IbkrHoldingQuotes.Budget budget) {
-    this(accountId, listener, wire, budget, null);
-  }
-
-  IbkrLiveAccount(
-      String accountId,
-      LiveAccountListener listener,
-      Wire wire,
-      IbkrHoldingQuotes.Budget budget,
-      HoldingQuoteBook dedicated) {
-    this.quotes =
-        dedicated != null ? dedicated : new IbkrHoldingQuotes(wire, budget, () -> this.listener);
     this.accountId = accountId;
     this.listener = listener;
     this.wire = wire;
@@ -391,7 +360,7 @@ final class IbkrLiveAccount {
     cancel(positionsSub);
     cancel(pnlSub);
     singles.values().forEach(this::cancel);
-    quotes.clear(true);
+    quotes.values().forEach(this::cancel);
     clearState();
   }
 
@@ -404,7 +373,7 @@ final class IbkrLiveAccount {
 
   private List<Sub> allSubs() {
     List<Sub> all = new ArrayList<>(singles.values());
-
+    all.addAll(quotes.values());
     for (Sub s : new Sub[] {positionsSub, pnlSub}) {
       if (s != null) {
         all.add(s);
@@ -416,8 +385,9 @@ final class IbkrLiveAccount {
   private void clearState() {
     positionsSub = pnlSub = null;
     singles.clear();
-    quotes.clear(false);
-    if (listener != null) listener.onPricesReset();
+    quotes.clear();
+    delayed.clear();
+    lastAndClose.clear();
     singleRows.clear();
     pnlPending = null;
     pnlMismatchLogged = false;
@@ -490,7 +460,13 @@ final class IbkrLiveAccount {
         singleRows.remove(conId);
       }
     }
-    quotes.retain(positions.keySet());
+    for (String conId : new ArrayList<>(quotes.keySet())) {
+      if (!positions.containsKey(conId)) {
+        cancel(quotes.remove(conId));
+        delayed.remove(conId);
+        lastAndClose.remove(conId);
+      }
+    }
     for (Map.Entry<String, IbkrAccounts.PositionRow> e : positions.entrySet()) {
       String conId = e.getKey();
       int con = Integer.parseInt(conId);
@@ -505,8 +481,59 @@ final class IbkrLiveAccount {
           singles.put(conId, s);
         }
       }
-      quotes.ensure(conId, e.getValue().contract());
+      if (!quotes.containsKey(conId)) {
+        Contract src = e.getValue().contract();
+        Contract contract = new Contract();
+        contract.conid(con);
+        contract.exchange("SMART");
+        contract.secType(src.getSecType());
+        contract.currency(src.currency());
+        Sub q =
+            open(
+                "持仓行情 " + conId,
+                quoteHandler(conId),
+                id -> c -> c.reqMktData(id, contract, "", false, false, null),
+                id -> c -> c.cancelMktData(id));
+        if (q != null) {
+          quotes.put(conId, q);
+        }
+      }
     }
+  }
+
+  private IbkrSubscriptions.Handler quoteHandler(String conId) {
+    return new IbkrSubscriptions.Handler() {
+      @Override
+      public void item(Object item) {
+        if (item instanceof IbkrAccounts.MarketDataTypeRow t) {
+          delayed.put(conId, t.type() == 3 || t.type() == 4);
+        } else if (item instanceof IbkrAccounts.TickRow t) {
+          boolean last = IbkrAccounts.isLast(t.field());
+          if (!last && !IbkrAccounts.isClose(t.field())) {
+            return; // bid/ask, open/high/low and the like are not needed
+          }
+          java.math.BigDecimal price = IbkrAccounts.price(t.price());
+          if (price == null) {
+            return;
+          }
+          java.math.BigDecimal[] lc =
+              lastAndClose.computeIfAbsent(conId, k -> new java.math.BigDecimal[2]);
+          lc[last ? 0 : 1] = price;
+          boolean isDelayed =
+              delayed.getOrDefault(conId, false)
+                  || t.field() == IbkrAccounts.TICK_DELAYED_LAST
+                  || t.field() == IbkrAccounts.TICK_DELAYED_CLOSE;
+          listener.onPositionPrice(
+              new org.jdkxx.trader.domain.PositionPrice(
+                  org.jdkxx.trader.domain.Broker.IBKR, conId, wire.now(), lc[0], lc[1], isDelayed));
+        }
+      }
+
+      @Override
+      public void error(RequestRejectedException e) {
+        listener.onLiveError("持仓行情", e);
+      }
+    };
   }
 
   private IbkrSubscriptions.Handler singleHandler(String conId) {

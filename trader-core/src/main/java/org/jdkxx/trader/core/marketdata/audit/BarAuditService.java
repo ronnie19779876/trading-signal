@@ -17,7 +17,6 @@ import org.jdkxx.trader.core.marketdata.Jobs;
 import org.jdkxx.trader.core.marketdata.MarketDataProperties;
 import org.jdkxx.trader.core.marketdata.SnapshotWindow;
 import org.jdkxx.trader.core.marketdata.bars.DailyIncrementService;
-import org.jdkxx.trader.core.marketdata.bars.PaperBarRepair;
 import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
 import org.jdkxx.trader.domain.Broker;
 import org.jdkxx.trader.domain.IndexCode;
@@ -74,13 +73,6 @@ public class BarAuditService {
   private final JobRunRepository jobs;
   private final MarketDataGateway gateway;
   private final Clock clock;
-
-  private PaperBarRepair repair;
-
-  public BarAuditService withPaperRepair(PaperBarRepair service) {
-    repair = service;
-    return this;
-  }
 
   public BarAuditService(
       MarketDataProperties props,
@@ -545,26 +537,6 @@ public class BarAuditService {
             0,
             List.of()));
 
-    if (repair != null) {
-      var paperGaps = repair.problems(d, true);
-      summary.put("paperBarProblems", paperGaps.size());
-      var prolonged =
-          paperGaps.values().stream()
-              .filter(
-                  i ->
-                      i.data().distance() > 1
-                          || i.data().firstUnsettled() != null
-                              && i.data().firstUnsettled().isBefore(d))
-              .count();
-      checks.add(
-          new Check(
-              "paperBars",
-              paperGaps.isEmpty(),
-              prolonged > 0,
-              "纸面行情异常 " + paperGaps.size() + " 只，跨日 " + prolonged + " 只",
-              paperGaps.size(),
-              paperGaps.values().stream().map(i -> i.detail()).limit(20).toList()));
-    }
     boolean ok = checks.stream().filter(Check::critical).allMatch(Check::ok);
     return new Report(d, ok, clock.instant(), summary, checks);
   }

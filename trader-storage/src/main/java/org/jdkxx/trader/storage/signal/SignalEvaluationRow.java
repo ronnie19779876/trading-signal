@@ -31,5 +31,4 @@ public record SignalEvaluationRow(
     String inputFingerprint,
     @JsonRawValue String detail,
     Long jobRunId,
-    Instant evaluatedAt,
-    Instant rehabFetchedAt) {}
+    Instant evaluatedAt) {}

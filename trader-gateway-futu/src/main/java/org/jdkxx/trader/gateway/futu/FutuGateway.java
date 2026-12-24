@@ -398,12 +398,6 @@ public class FutuGateway
   }
 
   @Override
-  public CompletableFuture<List<RehabFactor>> rehab(
-      Instrument instrument, java.util.function.BooleanSupplier allowed, boolean slow) {
-    return requireQot(() -> marketData.rehab(instrument, allowed, slow));
-  }
-
-  @Override
   public CompletableFuture<List<TradingDay>> tradingDays(
       Market market, LocalDate from, LocalDate to) {
     return requireQot(() -> marketData.tradingDays(market, from, to));
@@ -485,13 +479,12 @@ public class FutuGateway
    * every reply.
    */
   private void deliverQuotes(List<QotCommon.BasicQot> list) {
-    String marketState = stateFacts.get("market.US");
-    MarketSession session = FutuQuotes.session(marketState, null);
+    MarketSession session = currentSession();
     Instant now = Instant.now();
     for (QotCommon.BasicQot q : list) {
       Quote quote;
       try {
-        quote = FutuQuotes.toQuote(q, session, now, marketState);
+        quote = FutuQuotes.toQuote(q, session, now);
       } catch (RuntimeException e) {
         log.warn("报价映射失败：{}", e.toString());
         continue;

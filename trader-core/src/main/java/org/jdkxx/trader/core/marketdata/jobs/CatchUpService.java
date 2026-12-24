@@ -8,7 +8,6 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import org.jdkxx.trader.core.marketdata.MarketDataProperties;
 import org.jdkxx.trader.core.marketdata.bars.DailyIncrementService;
-import org.jdkxx.trader.core.marketdata.bars.PaperBarRepair;
 import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
 import org.jdkxx.trader.domain.Market;
 import org.jdkxx.trader.storage.marketdata.DailyBarRepository;
@@ -42,19 +41,10 @@ public class CatchUpService {
 
   /** What today should have versus what it actually has. */
   public record Gap(
-      LocalDate expected,
-      boolean tradingDay,
-      int targets,
-      long withBars,
-      long withValuation,
-      int barProblems) {
-    public Gap(
-        LocalDate expected, boolean tradingDay, int targets, long withBars, long withValuation) {
-      this(expected, tradingDay, targets, withBars, withValuation, 0);
-    }
+      LocalDate expected, boolean tradingDay, int targets, long withBars, long withValuation) {
 
     public boolean barsMissing() {
-      return tradingDay && (withBars < targets || barProblems > 0);
+      return tradingDay && withBars < targets;
     }
 
     public boolean valuationMissing() {
@@ -65,15 +55,7 @@ public class CatchUpService {
       if (!tradingDay) {
         return expected == null ? "交易日历为空，跳过补偿检查" : "今天非交易日，无需补偿（最近交易日 " + expected + "）";
       }
-      return expected
-          + " 补偿检查：目标 "
-          + targets
-          + " 只，K 线 "
-          + withBars
-          + "，估值 "
-          + withValuation
-          + "，含纸面缺线或异常 "
-          + barProblems;
+      return expected + " 补偿检查：目标 " + targets + " 只，K 线 " + withBars + "，估值 " + withValuation;
     }
   }
 
@@ -83,7 +65,6 @@ public class CatchUpService {
   private final ValuationRepository valuations;
   private final TradingDayRepository tradingDays;
   private final Clock clock;
-  private final PaperBarRepair repair;
 
   public CatchUpService(
       MarketDataProperties props,
@@ -91,9 +72,7 @@ public class CatchUpService {
       DailyBarRepository bars,
       ValuationRepository valuations,
       TradingDayRepository tradingDays,
-      Clock clock,
-      PaperBarRepair repair) {
-    this.repair = repair;
+      Clock clock) {
     this.props = props;
     this.scope = scope;
     this.bars = bars;
@@ -127,16 +106,6 @@ public class CatchUpService {
         bars.instrumentIdsWithBarOn(expected).stream().filter(targets::contains).count();
     long withValuation =
         valuations.instrumentIdsOn(expected).stream().filter(targets::contains).count();
-    return new Gap(
-        expected,
-        true,
-        targets.size(),
-        withBars,
-        withValuation,
-        repair.problems(expected, false).size());
-  }
-
-  public String repair(LocalDate date, JobContext ctx) {
-    return repair.repair(date, ctx);
+    return new Gap(expected, true, targets.size(), withBars, withValuation);
   }
 }

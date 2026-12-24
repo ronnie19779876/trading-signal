@@ -5,11 +5,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import org.jdkxx.trader.core.marketdata.MarketDataProperties;
-import org.jdkxx.trader.core.marketdata.PaperTradeScope;
 import org.jdkxx.trader.core.marketdata.jobs.JobContext;
 import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
 import org.jdkxx.trader.domain.DailyBar;
 import org.jdkxx.trader.domain.HistoryQuota;
+import org.jdkxx.trader.domain.RehabFactor;
 import org.jdkxx.trader.gateway.MarketDataGateway;
 import org.jdkxx.trader.storage.marketdata.BarSyncState;
 import org.jdkxx.trader.storage.marketdata.BarSyncStateRepository;
@@ -39,7 +39,6 @@ public class DeepBackfillService {
   private final RehabFactorRepository rehabs;
   private final BarSyncStateRepository states;
   private final UniverseScope scope;
-  private final PaperTradeScope paper;
   private final SettledCutoff cutoff;
 
   public DeepBackfillService(
@@ -49,9 +48,7 @@ public class DeepBackfillService {
       RehabFactorRepository rehabs,
       BarSyncStateRepository states,
       UniverseScope scope,
-      SettledCutoff cutoff,
-      PaperTradeScope paper) {
-    this.paper = paper;
+      SettledCutoff cutoff) {
     this.props = props;
     this.gateway = gateway;
     this.bars = bars;
@@ -92,7 +89,7 @@ public class DeepBackfillService {
       log.info("{} 深度回补丢弃 {} 根晚于 {} 的未收盘 K 线", row.symbol(), fetched.size() - list.size(), cut);
     }
     int written = bars.upsertAll(row.id(), list, SOURCE);
-    refreshRehab(row, ctx);
+    refreshRehab(row);
     LocalDate earliest = list.isEmpty() ? null : list.get(0).tradeDate();
     LocalDate latest = list.isEmpty() ? null : list.get(list.size() - 1).tradeDate();
     states.success(row.id(), BarSyncState.DEPTH_HIST, earliest, latest, written, true);
@@ -100,18 +97,10 @@ public class DeepBackfillService {
     return written;
   }
 
-  private void refreshRehab(InstrumentRow row, JobContext ctx) throws Exception {
-    var clock = java.time.Clock.systemUTC();
-    var result =
-        new RehabRefreshExecutor(gateway, rehabs, clock)
-            .run(
-                ctx,
-                null,
-                List.of(row),
-                java.time.Instant.MAX,
-                new RehabPacer(clock, Thread::sleep));
-    if (result.succeeded() != 1)
-      throw new IllegalStateException(row.symbol() + " 复权失败 " + result.stopReason());
+  public void refreshRehab(InstrumentRow row) throws Exception {
+    List<RehabFactor> factors = gateway.rehab(row.instrument()).get(30, TimeUnit.SECONDS);
+    rehabs.replaceAll(row.id(), factors);
+    states.rehabFetched(row.id());
   }
 
   /**
@@ -136,9 +125,9 @@ public class DeepBackfillService {
 
   /**
    * Price-adjustment factor refresh: all=true covers the full universe; otherwise every pool and
-   * holdings instrument and unfinished paper trade is refreshed, plus universe instruments not
-   * refreshed for 7+ days, least recently refreshed first, at most 1/rehab-spread-days of the
-   * universe per run. Rate limit 60/30s; uses no history quota.
+   * holdings instrument is refreshed, plus universe instruments not refreshed for 7+ days, least
+   * recently refreshed first, at most 1/rehab-spread-days of the universe per run. Rate limit
+   * 60/30s; uses no history quota.
    *
    * <p>Why the cap: if the whole universe was refreshed on the same day, it all falls due again in
    * the same increment 7 days later (521 instruments, roughly 300 extra seconds). On 2026-09-10
@@ -149,27 +138,13 @@ public class DeepBackfillService {
    * failure only counts as failed and the loop continues.
    */
   public String refreshRehab(boolean all, JobContext ctx) {
-    return refreshRehab(all, ctx, paper.active(ctx), false);
-  }
-
-  String refreshRehab(boolean all, JobContext ctx, List<InstrumentRow> active) {
-    return refreshRehab(all, ctx, active, props.refresh().dailyRehab() && props.scheduleEnabled());
-  }
-
-  private String refreshRehab(
-      boolean all, JobContext ctx, List<InstrumentRow> active, boolean separate) {
     java.util.Map<Long, InstrumentRow> targets = new java.util.LinkedHashMap<>();
     scope.poolAndHoldings().forEach(r -> targets.put(r.id(), r));
-    int fixed = targets.size();
-    active.forEach(r -> targets.put(r.id(), r));
-    int added = targets.size() - fixed;
     List<InstrumentRow> universe = scope.universe();
     String scopeNote;
     if (all) {
       universe.forEach(r -> targets.put(r.id(), r));
       scopeNote = "（全量）";
-    } else if (separate) {
-      scopeNote = "（池外独立刷新）";
     } else {
       java.util.Map<Long, InstrumentRow> byId = new java.util.HashMap<>();
       universe.forEach(r -> byId.put(r.id(), r));
@@ -189,37 +164,43 @@ public class DeepBackfillService {
               + (staleOutside > due.size() ? "，其余 " + (staleOutside - due.size()) + " 只顺延" : "")
               + "）";
     }
-    return refreshTargets(
-        targets.values(),
-        "固定 " + fixed + "、纸面新增 " + added + "、其他 " + (targets.size() - fixed - added) + scopeNote,
-        ctx,
-        separate);
-  }
-
-  public void retryMissing(java.util.Map<Long, RehabReadiness.Issue> issues, JobContext ctx) {
-    List<Long> ids =
-        issues.entrySet().stream()
-            .filter(e -> e.getValue().refreshable())
-            .map(java.util.Map.Entry::getKey)
-            .toList();
-    if (!ids.isEmpty()) ctx.progress(refreshTargets(paper.resolve(ids, ctx), "纸面交易补偿", ctx, true));
-  }
-
-  private String refreshTargets(
-      java.util.Collection<InstrumentRow> targets,
-      String scopeNote,
-      JobContext ctx,
-      boolean automatic) {
-    var clock = java.time.Clock.systemUTC();
-    var deadline =
-        org.jdkxx.trader.core.marketdata.jobs.JobWindow.cap(
-            ctx, automatic ? clock.instant().plusSeconds(900) : java.time.Instant.MAX, 120);
-    var boundary = automatic && cutoff != null ? cutoff.rehabBoundary(cutoff.current()) : null;
-    return scopeNote
-        + " "
-        + new RehabRefreshExecutor(gateway, rehabs, clock)
-            .run(ctx, boundary, targets, deadline, new RehabPacer(clock, Thread::sleep))
-            .summary();
+    int ok = 0;
+    int failed = 0;
+    int done = 0;
+    for (InstrumentRow row : targets.values()) {
+      if (ctx.cancelled()) {
+        ctx.partial("作业被取消");
+        break;
+      }
+      try {
+        try {
+          refreshRehab(row);
+        } catch (Exception first) {
+          if (!isRateLimited(first)) {
+            throw first;
+          }
+          log.info("{} 复权因子被限频，10 秒后重试一次", row.symbol());
+          Thread.sleep(10_000);
+          refreshRehab(row);
+        }
+        ok++;
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        ctx.partial("作业被中断");
+        break;
+      } catch (Exception e) {
+        failed++;
+        log.warn("{} 复权因子刷新失败：{}", row.symbol(), e.toString());
+      }
+      done++;
+      if (done % 20 == 0 || done == targets.size()) {
+        ctx.progress("复权因子 " + done + "/" + targets.size() + "（失败 " + failed + "）");
+      }
+    }
+    if (failed > 0) {
+      ctx.partial(failed + " 只复权因子失败");
+    }
+    return "复权因子刷新 " + ok + "/" + targets.size() + " 只" + scopeNote;
   }
 
   /**
@@ -278,7 +259,7 @@ public class DeepBackfillService {
    * Chinese error text on purpose: it only decides whether to wait and retry once, never whether
    * data is valid.
    */
-  static boolean isRateLimited(Throwable t) {
+  private static boolean isRateLimited(Throwable t) {
     Throwable c = t;
     while (c != null) {
       String m = c.getMessage();

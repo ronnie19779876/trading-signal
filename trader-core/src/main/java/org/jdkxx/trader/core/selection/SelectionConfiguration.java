@@ -4,8 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.ZoneId;
 import org.jdkxx.trader.core.marketdata.MarketDataProperties;
-import org.jdkxx.trader.core.marketdata.bars.DeepBackfillService;
-import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.core.marketdata.bars.SettledCutoff;
 import org.jdkxx.trader.core.marketdata.jobs.JobService;
 import org.jdkxx.trader.core.marketdata.universe.UniverseScope;
@@ -126,8 +124,7 @@ public class SelectionConfiguration {
       TradingDayRepository days,
       SettledCutoff cutoff,
       ObjectMapper json,
-      MarketDataProperties marketData,
-      RehabReadiness readiness) {
+      MarketDataProperties marketData) {
     return new SelectionSimService(
         sim,
         scores,
@@ -139,8 +136,7 @@ public class SelectionConfiguration {
         cutoff::current,
         json,
         Clock.systemUTC(),
-        ZoneId.of(marketData.zone()),
-        readiness);
+        ZoneId.of(marketData.zone()));
   }
 
   @Bean
@@ -219,9 +215,8 @@ public class SelectionConfiguration {
       SelectionDailyService daily,
       SelectionAuditService audit,
       SelectionScoreRepository scores,
-      SelectionSimService sim,
-      DeepBackfillService deep) {
+      SelectionSimService sim) {
     return new SelectionFacade(
-        jobs, targets, backfill, inputs, seams, scoring, daily, audit, scores, sim, deep);
+        jobs, targets, backfill, inputs, seams, scoring, daily, audit, scores, sim);
   }
 }

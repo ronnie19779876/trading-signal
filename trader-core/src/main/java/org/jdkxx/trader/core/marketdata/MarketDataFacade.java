@@ -1,6 +1,5 @@
 package org.jdkxx.trader.core.marketdata;
 
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -475,10 +474,5 @@ public class MarketDataFacade {
     Map<String, Object> m = new HashMap<>();
     m.put("instruments", instruments.count());
     return m;
-  }
-
-  public long repairBars(
-      LocalDate day, org.jdkxx.trader.core.marketdata.jobs.CatchUpService check) {
-    return jobs.submit(Jobs.BAR_REPAIR, "CATCHUP", ctx -> check.repair(day, ctx));
   }
 }

@@ -172,8 +172,8 @@ public class SelectionController {
    * at the first open after the click.
    */
   @PostMapping("/sim/trades")
-  public SimTradeRow simAdd(@RequestParam String symbol, @RequestParam String setupFingerprint) {
-    return facade.simAdd(symbol, setupFingerprint);
+  public SimTradeRow simAdd(@RequestParam String symbol) {
+    return facade.simAdd(symbol);
   }
 
   /**

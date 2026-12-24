@@ -65,11 +65,6 @@ public class AccountController {
     return live.view();
   }
 
-  @GetMapping("/api/account/quote-diagnostics")
-  public org.jdkxx.trader.core.account.HoldingReferences.Diagnostics quoteDiagnostics() {
-    return live.diagnostics();
-  }
-
   /**
    * Account snapshot job. Only allowed inside the snapshot window (409 outside it); force=true only
    * works in DEV.

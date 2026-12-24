@@ -10,7 +10,6 @@ import java.util.function.ToIntFunction;
 import org.jdkxx.trader.common.ratelimit.Sleeper;
 import org.jdkxx.trader.core.marketdata.MarketDataProperties;
 import org.jdkxx.trader.core.marketdata.jobs.JobContext;
-import org.jdkxx.trader.core.marketdata.jobs.JobWindow;
 import org.jdkxx.trader.core.marketdata.universe.UnknownSymbolGuard;
 import org.jdkxx.trader.domain.DailyBar;
 import org.jdkxx.trader.domain.Instrument;
@@ -111,21 +110,6 @@ public class RotationRefresher {
       ToIntFunction<InstrumentRow> countFor,
       String label,
       JobContext ctx) {
-    return refresh(targets, countFor, label, ctx, null);
-  }
-
-  record Repair(
-      LocalDate day,
-      java.time.Instant boundary,
-      java.util.Set<LocalDate> calendar,
-      java.util.Map<Long, LocalDate> starts) {}
-
-  Result refresh(
-      List<InstrumentRow> targets,
-      ToIntFunction<InstrumentRow> countFor,
-      String label,
-      JobContext ctx,
-      Repair repair) {
     List<InstrumentRow> todo = targets.stream().filter(r -> countFor.applyAsInt(r) > 0).toList();
     if (todo.isEmpty()) {
       return new Result(0, 0, 0, 0, 0);
@@ -133,7 +117,7 @@ public class RotationRefresher {
     int limit = coordinator.beforeRefresh();
     int batchSize = Math.max(1, limit > 0 ? Math.min(props.batchSize(), limit) : props.batchSize());
     try {
-      return run(todo, countFor, label, ctx, batchSize, repair);
+      return run(todo, countFor, label, ctx, batchSize);
     } finally {
       coordinator.afterRefresh();
     }
@@ -144,16 +128,15 @@ public class RotationRefresher {
       ToIntFunction<InstrumentRow> countFor,
       String label,
       JobContext ctx,
-      int batchSize,
-      Repair repair) {
+      int batchSize) {
     int ok = 0;
     int failed = 0;
     long total = 0;
     long unsettled = 0;
     int done = 0;
     for (List<InstrumentRow> whole : batches(todo, batchSize)) {
-      if (JobWindow.stop(ctx, props.holdSeconds() + 130)) {
-        ctx.partial("作业取消或剩余时间不足以清理订阅");
+      if (ctx.cancelled()) {
+        ctx.partial("作业被取消");
         break;
       }
       List<InstrumentRow> batch = whole;
@@ -161,7 +144,6 @@ public class RotationRefresher {
       long subscribedAt = System.nanoTime();
       try {
         gateway.subscribeDailyBars(instruments).get(30, TimeUnit.SECONDS);
-        subscribedAt = System.nanoTime();
       } catch (Exception e) {
         // A subscribe that timed out may still have taken effect at the broker. Until the
         // 2026-10-31 review such a batch was never unsubscribed, so its quota stayed taken until
@@ -174,7 +156,7 @@ public class RotationRefresher {
           done += batch.size();
           log.warn("订阅 {} 只超时，本批不取 K 线，持满后反订阅：{}", instruments.size(), e.toString());
           ctx.partial("订阅超时：" + instruments.size() + " 只");
-          if (!holdThenUnsubscribe(instruments, System.nanoTime(), ctx)) {
+          if (!holdThenUnsubscribe(instruments, subscribedAt, ctx)) {
             break;
           }
           continue;
@@ -183,10 +165,6 @@ public class RotationRefresher {
         // PSKY cost 90 instruments here in one go). After a successful re-subscribe the hold timer
         // restarts, because the broker's 1-minute minimum counts from the subscription that
         // actually took effect
-        if (JobWindow.stop(ctx, props.holdSeconds() + 160)) {
-          ctx.partial("无剩余时间重订");
-          break;
-        }
         Recovered r = recover(batch, instruments, e, ctx);
         if (r == null) {
           failed += batch.size();
@@ -211,68 +189,47 @@ public class RotationRefresher {
       }
       // Evaluate once per batch: a rotation may cross 16:15, and once it has, today's bar may be
       // written
-      boolean released;
-      try {
-        LocalDate cut = cutoff.current();
-        for (InstrumentRow row : batch) {
-          if (JobWindow.stop(ctx, props.holdSeconds() + 125)) {
-            ctx.partial("日线轮转停止，保留反订阅时间");
-            break;
-          }
-          int n = countFor.applyAsInt(row);
-          try {
-            List<DailyBar> fetched =
-                gateway.recentDailyBars(row.instrument(), n).get(30, TimeUnit.SECONDS);
-            List<DailyBar> list = SettledCutoff.settled(fetched, cut);
-            unsettled += fetched.size() - list.size();
-            if (repair != null)
-              list =
-                  list.stream()
-                      .filter(
-                          b ->
-                              !b.tradeDate().isBefore(repair.starts().get(row.id()))
-                                  && repair.calendar().contains(b.tradeDate()))
-                      .toList();
-            int written =
-                repair == null
-                    ? bars.upsertAll(row.id(), list, SOURCE)
-                    : bars.fillMissing(row.id(), list, SOURCE, repair.day(), repair.boundary());
-            total += written;
-            LocalDate earliest = list.isEmpty() ? null : list.get(0).tradeDate();
-            LocalDate latest = list.isEmpty() ? null : list.get(list.size() - 1).tradeDate();
-            if (repair == null)
-              states.success(
-                  row.id(),
-                  n >= props.fullCount() ? BarSyncState.DEPTH_KL1000 : BarSyncState.DEPTH_NONE,
-                  earliest,
-                  latest,
-                  written,
-                  false);
-            ok++;
-          } catch (Exception e) {
-            failed++;
-            states.error(row.id(), e.getMessage() == null ? e.toString() : e.getMessage());
-            log.warn("{} 取 {} 根日 K 失败：{}", row.symbol(), n, e.toString());
-          }
-          done++;
-          ctx.progress(
-              label
-                  + " "
-                  + done
-                  + "/"
-                  + todo.size()
-                  + "（成功 "
-                  + ok
-                  + "，失败 "
-                  + failed
-                  + "，K 线 "
-                  + total
-                  + "）");
+      LocalDate cut = cutoff.current();
+      for (InstrumentRow row : batch) {
+        int n = countFor.applyAsInt(row);
+        try {
+          List<DailyBar> fetched =
+              gateway.recentDailyBars(row.instrument(), n).get(30, TimeUnit.SECONDS);
+          List<DailyBar> list = SettledCutoff.settled(fetched, cut);
+          unsettled += fetched.size() - list.size();
+          int written = bars.upsertAll(row.id(), list, SOURCE);
+          total += written;
+          LocalDate earliest = list.isEmpty() ? null : list.get(0).tradeDate();
+          LocalDate latest = list.isEmpty() ? null : list.get(list.size() - 1).tradeDate();
+          states.success(
+              row.id(),
+              n >= props.fullCount() ? BarSyncState.DEPTH_KL1000 : BarSyncState.DEPTH_NONE,
+              earliest,
+              latest,
+              written,
+              false);
+          ok++;
+        } catch (Exception e) {
+          failed++;
+          states.error(row.id(), e.getMessage() == null ? e.toString() : e.getMessage());
+          log.warn("{} 取 {} 根日 K 失败：{}", row.symbol(), n, e.toString());
         }
-      } finally {
-        released = holdThenUnsubscribe(instruments, subscribedAt, ctx);
+        done++;
+        ctx.progress(
+            label
+                + " "
+                + done
+                + "/"
+                + todo.size()
+                + "（成功 "
+                + ok
+                + "，失败 "
+                + failed
+                + "，K 线 "
+                + total
+                + "）");
       }
-      if (!released) {
+      if (!holdThenUnsubscribe(instruments, subscribedAt, ctx)) {
         break;
       }
     }
@@ -308,7 +265,6 @@ public class RotationRefresher {
     try {
       gateway.unsubscribeDailyBars(instruments).get(30, TimeUnit.SECONDS);
     } catch (Exception e) {
-      ctx.partial("反订阅失败，需核对额度");
       log.warn("反订阅 {} 只失败（额度会在连接关闭时释放）：{}", instruments.size(), e.toString());
     }
     return true;
@@ -354,7 +310,6 @@ public class RotationRefresher {
       if (!kept.isEmpty()) {
         List<Instrument> keptInstruments = kept.stream().map(InstrumentRow::instrument).toList();
         try {
-          if (JobWindow.stop(ctx, props.holdSeconds() + 125)) return null;
           gateway.subscribeDailyBars(keptInstruments).get(30, TimeUnit.SECONDS);
           ctx.partial(out.detail());
           log.warn("剔除 {} 只未知代码后重订成功，本批继续 {} 只", batch.size() - kept.size(), kept.size());

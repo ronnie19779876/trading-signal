@@ -11,10 +11,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.jdkxx.trader.core.marketdata.InstrumentDirectory;
 import org.jdkxx.trader.core.marketdata.Jobs;
-import org.jdkxx.trader.core.marketdata.bars.DailyRehabService;
 import org.jdkxx.trader.core.marketdata.bars.SettledCutoff;
 import org.jdkxx.trader.core.marketdata.jobs.JobService;
-import org.jdkxx.trader.core.marketdata.jobs.JobWindow;
 import org.jdkxx.trader.domain.Market;
 import org.jdkxx.trader.domain.signal.SentinelThresholds;
 import org.jdkxx.trader.storage.marketdata.InstrumentRow;
@@ -33,7 +31,6 @@ import org.jdkxx.trader.storage.signal.SignalTrackRow;
  */
 public class SignalFacade {
 
-  private final DailyRehabService dailyRehab;
   private final JobService jobs;
   private final SignalEvaluationService evaluation;
   private final SentinelService sentinel;
@@ -56,10 +53,7 @@ public class SignalFacade {
       InstrumentDirectory directory,
       TradingDayRepository days,
       SettledCutoff cutoff,
-      AiAnalysisRepository analyses,
-      DailyRehabService dailyRehab) {
-
-    this.dailyRehab = dailyRehab;
+      AiAnalysisRepository analyses) {
     this.jobs = jobs;
     this.evaluation = evaluation;
     this.sentinel = sentinel;
@@ -291,38 +285,5 @@ public class SignalFacade {
     return values.isEmpty()
         ? null
         : values.stream().mapToDouble(BigDecimal::doubleValue).average().orElseThrow();
-  }
-
-  boolean ledgerStale(LocalDate d) {
-    return tracks.staleUnfinished(d) > 0;
-  }
-
-  boolean needsRepair(LocalDate d, List<SignalEvaluationRow> rows) {
-    var ids = rows.stream().map(SignalEvaluationRow::instrumentId).collect(Collectors.toSet());
-    return rows.stream().anyMatch(r -> "SKIPPED_REHAB_NOT_READY".equals(r.status()))
-        || !ids.containsAll(evaluation.targetsOn(d).keySet());
-  }
-
-  long catchUp(LocalDate d, boolean evaluate, java.time.Clock clock) {
-    return jobs.submit(
-        evaluate ? Jobs.SIGNAL_EVALUATION : Jobs.SIGNAL_LEDGER,
-        "CATCHUP",
-        original -> {
-          var ctx =
-              new JobWindow(original, clock, d.atTime(22, 25).atZone(clock.getZone()).toInstant());
-          if (ctx.cancelled()) {
-            ctx.partial("已过补偿窗口");
-            return "未执行";
-          }
-          var pending = evaluation.pending(d, evaluations.byInstrumentOn(d, version));
-          if (pending.isEmpty() && !ledgerStale(d)) return "执行前复核，评估与账本已齐";
-          String report = dailyRehab.combined(ctx, d, evaluation.ledgerIssues(d), pending.values());
-          if (ctx.cancelled()) {
-            ctx.partial("补偿取消或到期");
-            return report;
-          }
-          if (pending.isEmpty()) return report + "；仅账本 " + evaluation.updateLedger(ctx, d);
-          return report + "；按需评估 " + evaluation.run(ctx, d, pending);
-        });
   }
 }

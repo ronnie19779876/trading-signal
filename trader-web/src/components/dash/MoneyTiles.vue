@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { LiveView, SnapshotView } from '../../api/account'
-import { SESSION_LABEL, type Session } from '../../composables/useMarketClock'
+import type { Session } from '../../composables/useMarketClock'
 import { fmtEt, money, signed, timeEt, trend } from '../../lib/format'
 
 /**
@@ -24,7 +24,7 @@ const useLive = computed(() => {
   return !!l && !!l.money && (l.status === 'LIVE' || l.status === 'DISCONNECTED')
 })
 
-const extSession = computed(() => (props.session === 'RTH' ? null : SESSION_LABEL[props.session]))
+const extSession = computed(() => (props.session === 'PRE' ? '盘前' : props.session === 'AFTER' ? '盘后' : props.session === 'CLOSED' ? '休市' : null))
 const lastUpdate = computed(() => {
   const l = props.live
   const ts = [l?.pnl?.updatedAt, l?.money?.updatedAt].filter(Boolean) as string[]
@@ -43,7 +43,7 @@ const lastUpdate = computed(() => {
         <el-tooltip v-else :content="live!.detail ?? ''" placement="bottom">
           <el-tag size="small" type="warning" effect="plain">断线 · 显示最后收到的数据</el-tag>
         </el-tooltip>
-        <span class="panel__src">盈透 · {{ live!.accountMask }}<template v-if="extSession"> · 当前{{ extSession }}，盈亏按盈透推送</template></span>
+        <span class="panel__src">盈透 · {{ live!.accountMask }}<template v-if="extSession"> · 当前{{ extSession }}，盈亏按{{ extSession === '休市' ? '最后成交' : extSession }}价</template></span>
       </template>
       <template v-else>
         <el-tag v-if="live?.status === 'WARMING'" size="small" type="info" effect="plain">实时数据预热中…</el-tag>

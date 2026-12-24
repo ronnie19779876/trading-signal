@@ -261,8 +261,4 @@ public final class IbkrAccounts {
       return null;
     }
   }
-
-  public record TradeDetailRow(String value) {}
-
-  public record TradeTimeRow(String seconds, boolean delayed) {}
 }

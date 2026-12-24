@@ -68,8 +68,6 @@ trader:
   # configuration (release package true / dev machine false; a single scheduling instance)
   marketdata:
     schedule-enabled: false
-    rehab-daily-cron: "0 45 16 * * MON-FRI"
-    rehab-retry-cron: "0 10 17 * * MON-FRI"
     increment-cron: "0 30 17 * * MON-FRI"
     valuation-cron: "0 40 17 * * MON-FRI"     # valuation snapshot runs after the daily increment: market cap follows price, so only an after-close fetch represents the day
     financials-cron: "0 0 7 * * SAT"
@@ -98,7 +96,6 @@ trader:
       universe-increment: true
       full-count: 1000
       overlap: 5
-      daily-rehab: true
       rehab-spread-days: 5    # once the full set of price-adjustment factors expires, each increment refreshes at most 1/5 (least recently refreshed first), so expiries do not pile up and lengthen one increment
     history:
       from: 2006-01-01

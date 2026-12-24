@@ -16,7 +16,6 @@ import org.jdkxx.trader.core.marketdata.Jobs;
 import org.jdkxx.trader.core.marketdata.audit.BarAuditService.Check;
 import org.jdkxx.trader.core.marketdata.audit.BarAuditService.Report;
 import org.jdkxx.trader.core.marketdata.bars.DailyIncrementService;
-import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.domain.Market;
 import org.jdkxx.trader.domain.signal.SentinelThresholds;
 import org.jdkxx.trader.storage.marketdata.InstrumentRow;
@@ -48,7 +47,6 @@ public class SignalAuditService {
   private final SignalEvaluationRepository evaluations;
   private final EntrySignalRepository signals;
   private final SignalTrackRepository tracks;
-  private final RehabReadiness readiness;
   private final TradingDayRepository days;
   private final JobRunRepository jobs;
   private final org.jdkxx.trader.storage.signal.AiAnalysisRepository analyses;
@@ -65,15 +63,13 @@ public class SignalAuditService {
       JobRunRepository jobs,
       org.jdkxx.trader.storage.signal.AiAnalysisRepository analyses,
       Clock clock,
-      ZoneId zone,
-      RehabReadiness readiness) {
+      ZoneId zone) {
     this.analyses = analyses;
     this.evaluation = evaluation;
     this.evaluations = evaluations;
     this.signals = signals;
     this.tracks = tracks;
     this.days = days;
-    this.readiness = readiness;
     this.jobs = jobs;
     this.clock = clock;
     this.zone = zone;
@@ -99,48 +95,6 @@ public class SignalAuditService {
     int targets = expected.size();
     summary.put("targets", targets);
     summary.put("evaluations", rows.size());
-    List<String> outside =
-        rows.stream()
-            .filter(r -> !expected.containsKey(r.instrumentId()))
-            .map(r -> r.symbol() == null ? "#" + r.instrumentId() : r.symbol())
-            .sorted()
-            .toList();
-    summary.put("inScope", rows.size() - outside.size());
-    summary.put("outsideScope", outside.size());
-    checks.add(
-        new Check(
-            "outsideScope",
-            outside.isEmpty(),
-            false,
-            outside.isEmpty() ? "无范围外评估" : outside.size() + " 条范围外评估（池与基准按当前角色）",
-            outside.size(),
-            head(outside)));
-    String note = evaluation.scopeNote(d);
-    if (note != null && !note.isEmpty()) {
-      checks.add(new Check("approximateScope", false, false, note, 0, List.of()));
-    }
-    var anomalies =
-        jobs
-            .during(
-                Jobs.REHAB_DAILY,
-                d.atStartOfDay(zone).toInstant(),
-                d.plusDays(1).atStartOfDay(zone).toInstant())
-            .stream()
-            .filter(
-                r ->
-                    !"RUNNING".equals(r.status())
-                        && (!"OK".equals(r.status())
-                            || (r.summary() != null && r.summary().contains("[REHAB_WARNING]"))))
-            .map(r -> "#" + r.id() + " " + r.status() + " " + r.summary())
-            .toList();
-    checks.add(
-        new Check(
-            "rehabRefreshAnomaly",
-            anomalies.isEmpty(),
-            false,
-            anomalies.isEmpty() ? "未发现池外复权异常记录" : "池外复权发生重试或作业异常",
-            anomalies.size(),
-            head(anomalies)));
     if (rows.isEmpty()) {
       checks.add(
           new Check(
@@ -183,51 +137,6 @@ public class SignalAuditService {
       Map<String, List<SignalEvaluationRow>> byStatus =
           rows.stream().collect(Collectors.groupingBy(SignalEvaluationRow::status));
       byStatus.forEach((k, v) -> summary.put(k, v.size()));
-      var waiting = symbols(byStatus.get("SKIPPED_REHAB_NOT_READY"));
-      checks.add(
-          new Check(
-              "evaluationRehabReady",
-              waiting.isEmpty(),
-              true,
-              waiting.isEmpty() ? "无复权未就绪跳过" : waiting.size() + " 只复权未就绪，22:00 定向补偿",
-              waiting.size(),
-              head(waiting)));
-      var boundary =
-          d.atTime(org.jdkxx.trader.core.marketdata.SnapshotWindow.OPENS).atZone(zone).toInstant();
-      var judged = rows.stream().filter(r -> "EVALUATED".equals(r.status())).toList();
-      var effective = evaluations.evidenceBoundary();
-      long unknown =
-          judged.stream()
-              .filter(
-                  r ->
-                      r.rehabFetchedAt() == null
-                          && (effective == null
-                              || r.evaluatedAt() == null
-                              || r.evaluatedAt().isBefore(effective)))
-              .count();
-      summary.put("rehabEvidenceUnknown", unknown);
-      var invalid =
-          judged.stream()
-              .filter(
-                  r ->
-                      r.rehabFetchedAt() == null
-                          ? (effective != null
-                              && r.evaluatedAt() != null
-                              && !r.evaluatedAt().isBefore(effective))
-                          : (!r.rehabFetchedAt().isAfter(boundary)
-                              || (r.evaluatedAt() != null
-                                  && r.rehabFetchedAt().isAfter(r.evaluatedAt()))))
-              .map(SignalEvaluationRow::symbol)
-              .sorted()
-              .toList();
-      checks.add(
-          new Check(
-              "evaluationRehabCoverage",
-              invalid.isEmpty(),
-              true,
-              "已判定 " + judged.size() + " 只，复权证据无效 " + invalid.size() + " 只，无历史证据 " + unknown + " 只",
-              invalid.size(),
-              head(invalid)));
       List<String> stale = symbols(byStatus.get("SKIPPED_STALE_DATA"));
       checks.add(
           new Check(
@@ -310,8 +219,6 @@ public class SignalAuditService {
               List.of()));
     }
 
-    checks.add(
-        RehabReadiness.check("trackRehabReady", due, readiness.issues(tracks.dueFrom(d), d)));
     Optional<JobRunRow> last = jobs.latestOf(Jobs.SIGNAL_EVALUATION);
     checks.add(
         new Check(

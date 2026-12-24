@@ -10,7 +10,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.jdkxx.trader.core.marketdata.InstrumentDirectory;
-import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.domain.DailyBar;
 import org.jdkxx.trader.domain.Market;
 import org.jdkxx.trader.domain.RehabFactor;
@@ -38,14 +37,13 @@ public class SignalLedgerService {
 
   private static final Logger log = LoggerFactory.getLogger(SignalLedgerService.class);
 
-  public record Summary(int updated, int closed, int failed, int waiting) {}
+  public record Summary(int updated, int closed, int failed) {}
 
   private final EntrySignalRepository signals;
   private final SignalTrackRepository tracks;
   private final InstrumentDirectory directory;
   private final DailyBarRepository bars;
   private final RehabFactorRepository rehabs;
-  private final RehabReadiness readiness;
   private final TradingDayRepository days;
   private final SentinelThresholds th = SentinelThresholds.V1;
 
@@ -55,15 +53,13 @@ public class SignalLedgerService {
       InstrumentDirectory directory,
       DailyBarRepository bars,
       RehabFactorRepository rehabs,
-      TradingDayRepository days,
-      RehabReadiness readiness) {
+      TradingDayRepository days) {
     this.signals = signals;
     this.tracks = tracks;
     this.directory = directory;
     this.bars = bars;
     this.rehabs = rehabs;
     this.days = days;
-    this.readiness = readiness;
   }
 
   /**
@@ -78,37 +74,19 @@ public class SignalLedgerService {
    * night (found in the 2026-09-25 full project review).
    */
   public Summary update(LocalDate through) {
-    return update(through, () -> false);
-  }
-
-  public Summary update(LocalDate through, java.util.function.BooleanSupplier cancelled) {
     Map<Long, List<SignalTrackRow>> bySignal =
         tracks.unfinished().stream()
             .filter(t -> t.updatedThrough() == null || t.updatedThrough().isBefore(through))
             .collect(
                 Collectors.groupingBy(
                     SignalTrackRow::signalId, LinkedHashMap::new, Collectors.toList()));
-    var issues = issues(through);
-    int waiting = 0;
     int updated = 0;
     int closed = 0;
     int failed = 0;
-    int processed = 0;
     for (Map.Entry<Long, List<SignalTrackRow>> en : bySignal.entrySet()) {
-      if (cancelled.getAsBoolean()) {
-        waiting += bySignal.size() - processed;
-        break;
-      }
-      processed++;
       try {
         EntrySignalRow signal = signals.find(en.getKey()).orElseThrow();
-        if (!signal.tradeDate().isBefore(through)) {
-          continue;
-        }
-        var issue = issues.get(signal.instrumentId());
-        if (issue != null) {
-          log.warn("信号 #{} 暂停结算：{}", signal.id(), issue.detail());
-          waiting++;
+        if (signal.tradeDate().isAfter(through)) {
           continue;
         }
         InstrumentRow row = directory.require(signal.instrumentId());
@@ -118,12 +96,9 @@ public class SignalLedgerService {
         List<DailyBar> raw = bars.find(row.instrument(), row.id(), from, through);
         List<RehabFactor> factors = rehabs.find(row.instrument(), row.id());
         Set<LocalDate> calendar = new HashSet<>(days.between(Market.US, from, through));
-        List<SignalTrackRow> results =
-            en.getValue().stream()
-                .map(t -> recompute(signal, t, raw, factors, calendar, through))
-                .toList();
-        tracks.updateVariants(results);
-        for (SignalTrackRow next : results) {
+        for (SignalTrackRow t : en.getValue()) {
+          SignalTrackRow next = recompute(signal, t, raw, factors, calendar, through);
+          tracks.update(next);
           updated++;
           closed += "CLOSED".equals(next.status()) ? 1 : 0;
         }
@@ -132,7 +107,7 @@ public class SignalLedgerService {
         log.warn("信号 #{} 账本重算失败：{}", en.getKey(), e.toString());
       }
     }
-    return new Summary(updated, closed, failed, waiting);
+    return new Summary(updated, closed, failed);
   }
 
   /**
@@ -228,9 +203,5 @@ public class SignalLedgerService {
 
   private static BigDecimal d(double v) {
     return BigDecimal.valueOf(v).setScale(6, RoundingMode.HALF_UP);
-  }
-
-  Map<Long, RehabReadiness.Issue> issues(LocalDate through) {
-    return readiness.issues(tracks.dueFrom(through), through);
   }
 }

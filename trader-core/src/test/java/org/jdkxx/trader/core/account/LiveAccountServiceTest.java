@@ -23,11 +23,9 @@ import org.jdkxx.trader.domain.Broker;
 import org.jdkxx.trader.domain.Position;
 import org.jdkxx.trader.domain.PositionPnl;
 import org.jdkxx.trader.domain.PositionPrice;
-import org.jdkxx.trader.domain.selection.SplitAdjustedBar;
 import org.jdkxx.trader.gateway.BrokerGateway;
 import org.jdkxx.trader.gateway.GatewayStatus;
 import org.jdkxx.trader.gateway.LiveAccountGateway;
-import org.jdkxx.trader.gateway.PriceHistoryGateway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -42,7 +40,6 @@ class LiveAccountServiceTest {
   private static final Instant T = Instant.parse("2026-09-21T14:00:00Z");
 
   private final BrokerGateway broker = mock(BrokerGateway.class);
-  private final PriceHistoryGateway history = mock(PriceHistoryGateway.class);
   private final LiveAccountGateway live = mock(LiveAccountGateway.class);
   private final MutableClock clock = new MutableClock(T);
   private final AccountProperties props =
@@ -54,26 +51,7 @@ class LiveAccountServiceTest {
           new BigDecimal("0.002"),
           BigDecimal.ONE);
   private final LiveAccountService service =
-      new LiveAccountService(
-          props,
-          null,
-          broker,
-          live,
-          clock,
-          () ->
-              new org.jdkxx.trader.domain.SessionClock(
-                      java.util.Map.of(
-                          java.time.LocalDate.parse("2026-09-18"),
-                          0,
-                          java.time.LocalDate.parse("2026-09-21"),
-                          0,
-                          java.time.LocalDate.parse("2026-09-22"),
-                          0),
-                      java.util.Map.of(),
-                      java.util.Set.of())
-                  .view(clock.instant()),
-          org.jdkxx.trader.domain.SessionClock::unknown,
-          history);
+      new LiveAccountService(props, null, broker, live, clock);
 
   LiveAccountServiceTest() {
     when(broker.enabled()).thenReturn(true);
@@ -285,29 +263,9 @@ class LiveAccountServiceTest {
             T,
             new BigDecimal("346.082"),
             new BigDecimal("343.68"),
-            false,
-            T,
-            T,
-            T,
-            1,
-            null));
+            false));
 
     LiveAccountService.LivePosition g = service.snapshotView().positions().get(0);
-    assertThat(g.change()).isNull();
-    var day = java.time.LocalDate.parse("2026-09-18");
-    when(live.liveActive()).thenReturn(true);
-    when(history.tryHoldingBar(208813720L, day))
-        .thenReturn(
-            java.util.Optional.of(
-                CompletableFuture.completedFuture(
-                    List.of(
-                        new SplitAdjustedBar(
-                            day, null, null, null, new BigDecimal("343.68"), 1)))));
-    service.refreshReferences();
-    clock.now = T.plusSeconds(16);
-    service.refreshReferences();
-    g = service.snapshotView().positions().getFirst();
-    assertThat(g.referenceReady()).isTrue();
     assertThat(g.change()).isEqualByComparingTo("2.40");
     assertThat(g.changePct()).isEqualByComparingTo("0.70");
     assertThat(g.costBasis()).isEqualByComparingTo("21502.00");
@@ -376,11 +334,5 @@ class LiveAccountServiceTest {
             Broker.IBKR, T, new BigDecimal("915.99"), new BigDecimal("22328.76"), BigDecimal.ZERO));
 
     assertThat(service.view().lastError()).contains("322");
-  }
-
-  @Test
-  void diagnosticsDoNotSubscribe() {
-    assertThat(service.diagnostics().holdings()).isZero();
-    verify(live, never()).startLive(any(), any());
   }
 }

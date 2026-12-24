@@ -13,8 +13,6 @@
   「GET 不改状态」对它不成立，属于可被跨站 GET 触发的副作用。3.5.2 起按解码、去分号参数后的路径判定（与路由一致），
   处理方法上也要求这个头：绕过过滤器的请求不带头得 400。前端 axios 与 Postman 集合是实例/集合级默认头，所有请求都带，不受影响。
 
-日线审计新增 `paperBars` 核对未结束纸面交易日线。信号审计新增 `simSetupEvidence`，V21 生效后新建记录缺少证据按关键故障处理。定向补缺作业名为 `BAR_REPAIR`。
-
 ## GET /api/system/info
 
 系统信息：版本、环境、数据库、两家网关状态、AI 配置状态。不包含主机、端口、账户号、密钥。
@@ -94,8 +92,8 @@
 | `GET /api/pool` / `POST /api/pool/{symbol}?role=POOL|BENCHMARK&note=` / `DELETE /api/pool/{symbol}` | 标的池；库里没有的代码（ETF、非成分股 ADR）先向富途解析并建档，富途不认识 → 404；加入后自动排深度回补作业（无法自动时返回提示）；池满 → 409；`role=HOLDING` → 409（HOLDING 由盈透持仓自动维护，见"账户与持仓"） |
 | `POST /api/bars/refresh/universe?count=1000` | 全量轮转拉 K 线（零历史额度；1000 首拉 / 10 增量） |
 | `POST /api/bars/backfill/{symbol}` / `POST /api/bars/backfill` | 深度回补一只 / 所有待补的池与持仓（占历史额度，额度守卫）。轮转与回补都只写到已收盘落定的交易日，盘中触发时当天那根不写 |
-| `POST /api/bars/increment` | 每日增量：交易日历 → 缺口补齐 → 复权因子刷新（池、持仓、基准及未结束纸面交易每日维护日线与复权，启用定时独立复权时普通成分股另行刷新，未启用时保留七天到期轮转） |
-| `POST /api/bars/rehab/refresh?all=false` | 复权因子刷新作业：all=true 全量（约 5 分钟）；否则池、持仓、基准、活跃纸面交易（含独立影子）及到期的（同样限量，摘要里写明顺延几只） |
+| `POST /api/bars/increment` | 每日增量：交易日历 → 缺口补齐 → 复权因子刷新（池/持仓每日；全量 7 天到期的按最久未刷优先，每次最多全量的 1/`rehab-spread-days`） |
+| `POST /api/bars/rehab/refresh?all=false` | 复权因子刷新作业：all=true 全量（约 5 分钟）；否则池/持仓 + 到期的（同样限量，摘要里写明顺延几只） |
 | `GET /api/bars/{symbol}?from&to&adjust=none|forward|backward` | K 线（默认最近 90 天）；复权在读取层计算 |
 | `GET /api/bars/{symbol}/rehab` | 复权因子 |
 | `POST /api/bars/calendar/backfill` | 交易日历回补作业：券商段（约 2016-09 起）+ 更早的从日 K 线反推。幂等，几秒 |
@@ -144,7 +142,6 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 | `GET /api/account/snapshots?from&to` | 快照序列（默认最近 90 天），不含持仓明细 |
 | `POST /api/account/holdings/sync?apply=false` | 按盈透持仓维护池里的 HOLDING。默认只返回计划（`plan.changes` 的 `ADD` / `PROMOTE` / `RETURN_TO_POOL` / `REMOVE`），`apply=true` 才改池，并触发实时订阅对账与深度回补；盈透返回空持仓而池里还有 HOLDING 时不执行（`plan.blocked`）；盈透未连接 → 503 |
 | `GET /api/account/audit?date=` | 账户审计（收盘巡检第三段），默认审最近一个已收盘交易日：当天快照是否存在（美东 18:30 前、或从来没有过快照即刚启用时，缺快照只提示）、对账状态（FAIL 为关键项，WARN 只提示）、缺价、最近一次快照作业；休市日直接判过。3.5.0 起审最近一个收盘日时附两条提示项 `earningsAhead`（预警窗口内要发财报的持仓）与 `reviewTriggers`（触发复核条件的持仓），只提示、不影响 `ok`；审过去的日期不附 |
-| `GET /api/account/quote-diagnostics` | 盈透持仓行情诊断。按需读取当前内存，返回持仓数、实时与基准确认证据计数、缺时间、冲突、队列、在途、累计限频延后、最近耗时与失败原因，不启动订阅、不刷新闲置时间。 |
 | `GET /api/account/live` | **实时账户**（3.0.2）：盈透常驻订阅，只读内存、不落库。**按需**：第一次读发起订阅（`status=WARMING`，通常 2 秒内到齐），5 分钟没人读自动退订。字段见下。**这是唯一一个要带 `X-Trader-Client` 的 GET**（3.1.2 起）——它真的会向盈透发起订阅并刷新闲置计时，「GET 不改状态」对它不成立，不带头是 403 |
 | `GET /api/account/holdings-review?days=` | **持仓风险面板**（3.5.0，ARCHITECTURE §29）：只读、只查库。**只检查用户定的规则、给出数字，不给买卖建议。**比例一律是百分数的数值。`snapshotDate` / `netLiquidation` 来自最近一份账户快照；`params`（`windowDays` 预警窗口，`days` 可临时改 1~60；`stressMultiple`；`lossBudgetPct` 用户的亏损预算，没配为 null；`rules` 均线与吊灯参数）。`items[]` 先列快照里的持仓（`role=HOLDING`，现金工具不列），再列池里没持有的（`role=POOL`）：`trend`（判定日 = 该标的最新日 K；`state` UP_STRONG / UP_WEAK / ABOVE_FLAT / BELOW / BROKEN / UNAVAILABLE 与 `stateLabel`，`trendGatePass` = 入场信号的趋势门，距 50 / 200 日均线、连续低于 200 日天数 `belowDays`、`deathCross` 与 `deathCrossSince`、吊灯线与 `chandelierBreach`、距 52 周高点、相对盈透均价 `pnlVsCostPct`）；`earnings.next`（下次财报：`date`、`timing`、`tradingDaysAhead` 为最新日 K 之后第几个交易日、`estimated` 券商未排期时按上次 + 91 天估计、`inWindow`）；`earnings.stats` / `samples`（最近约 20 季的财报后反应：盘前盘中看当天、盘后看次日、时段未知取两种口径里波动更大的一天；`movePct` 收盘、`gapPct` 开盘）；`earnings.scenario`（历史最大跌幅、压力跌幅 = × `stressMultiple`，持仓另有 `historicalLoss` / `stressLoss` 金额与 `stressLossPctOfNav`，`overBudget` 没设预算为 null）；`triggers[]` 触发的复核条件 BREAK_CONFIRMED / DEATH_CROSS / CHANDELIER_BREACH / EARNINGS_OVER_BUDGET（只有持仓有）；`maxWeightPctInBudget` 按预算换算的仓位上限；`problem` 算不出来的原因 |
 | `GET /api/account/add-check/{symbol}?shares=` | **加仓检查**（3.5.0）：按用户定的四条规则逐条判定「再买 shares 股」，只读。`rules[]` 依次为 `TREND`（趋势门通过）、`EARNINGS_WINDOW`（预警窗口内没有财报）、`LOSS_BUDGET`（加仓后压力情景亏损 ≤ 预算；没设预算或没有样本为 SKIPPED）、`NO_AVERAGING_DOWN`（持有且现价低于均价时趋势必须通过），`status` PASS / FAIL / SKIPPED；`allPass`、`conclusion`（「满足 / 不满足你设定的加仓条件」）。没有标的 404，`shares ≤ 0` 400 |
@@ -156,26 +153,6 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 - `money`：盈透账户汇总——`netLiquidation`（净值）、`totalCash`、`availableFunds`、`buyingPower`、`excessLiquidity`、`grossPositionValue`、`stockMarketValue`、`accruedDividend`、`accruedInterest`（应计利息，3.1.3 起）、`updatedAt`。**约 3 分钟才推一次**（实测），可能比盈透 App 晚几分钟。
 - `pnl`：盈透账户盈亏 `daily`（当日）、`unrealized`（浮动）、`realized`（当日已实现）、`updatedAt`；按变化秒级推送，盘前盘后盈透用扩展时段价重算。**还没收到有效推送时整个为 null**（首条推送不对、被丢弃；10 秒没有有效值网关会重订，最多 3 次）。核对口径（3.4.6）：当天没有平仓时与逐只当日之和比，有平仓时与逐只浮盈之和比。
 - `positions[]`：`symbol`（类别股已换成点，如 `BRK.B`）、`conId`、`securityType`、`quantity`、`averageCost`；`last` / `lastAt` / `lastDelayed` 为盈透行情最新价（与 App「最新价」同源，行情未到时为 null，`lastDelayed=true` 表示降级成延迟行情）；`priorClose` 为行情前收（与 App「PRIOR CLOSE」同值）；
-  `tradeEvidenceSource` 可为 RT_TRADE_VOLUME、LAST_TIMESTAMP、PRICE_FIRST、NONE。`priceReason` 区分 PREVIOUS_SESSION、NO_TRADE_TIME、INCOMPLETE、CALENDAR 或行情状态。`referenceReason` 说明缺失、等待落定、冲突、限频、权限、超时或重试上限等原因。`referenceBasis` 为 UNKNOWN、MATCHED 或 CONFLICT。`referenceCheckedAt`、`referenceNextRetryAt`、`referenceConflictSince` 均为可空时间，`referenceRetryCount` 为首次请求后的发送次数。
-  `positions[].quoteConnectionState` 表示独立行情连接状态。诊断接口的 `accountState` 为账户网关状态，`rawCloses`、`tradeTimes` 为原始前收和已配对时间的持仓数。`quoteLink` 包含以下字段，不暴露连接参数。
-
-  | 字段 | 含义 |
-  |---|---|
-  | state | IDLE、CONNECTING、WAITING_FARM、CONNECTED、RECONNECTING、COOLDOWN 或 CONFLICT |
-  | generation、rebuilds、remaining | 连接代次、进程累计重建次数、十分钟内剩余额度 |
-  | reason、nextRetryAt | 恢复原因和下次尝试时刻，无值时为空 |
-  | connectedAt、farmReadyAt、firstSentAt | 本代握手、行情就绪及首次发送时刻 |
-  | lastTicks、closeTicks、timeTicks、detailTicks | 本代 SDK 最新价、前收、成交时间和成交明细回调次数，包含重复和无效值 |
-  | discarded、rejected | 未匹配或过期回调数、请求错误回调数 |
-
-  3.5.5 的 `positions[].quoteRecovery` 与 `GET /api/account/quote-diagnostics` 的 `quotes[]` 共用以下字段。快照或尚未建立行情时前者可空，后者可为空数组。
-  - `symbol`、`subscriptionMode`（ENHANCED / PLAIN）、`subscriptionGeneration`（进程内代次）、`subscriptionAttempt`（本轮 0～3）。重建间隔内暂停计算涨跌。
-  - `lastReceived`、`closeReceived`、`timestampReceived`、`tradeDetailReceived` 记录当前订阅的回调，`firstLastLatencyMs`、`firstCloseLatencyMs`、`firstTimestampLatencyMs`、`firstDetailLatencyMs` 为发送至首次接收的毫秒数，未收到为 null。收到时间戳仍需检查 `pairingStatus`（同 tradeEvidenceSource）。
-  - `recoveryStatus` 为 LOADING / READY / WAITING / RECOVERING / RECOVERED / DEGRADED / COOLDOWN / RESTRICTED，`recoveryReason` 为 NONE / NO_TYPE / NO_LAST / NO_CLOSE / NO_TIME / UNPAIRED / FARM / PACING / PERMISSION / REJECTED / SEND_FAILED / NON_REALTIME。`nextRetryAt` 为下一次行情检查或尝试时刻，`droppedCallbacks` 为当前持仓订阅中识别的过期回调数，不含已无处理器的报文。行情恢复状态不代表前收日期核验通过。
-
-  3.5.5 增加 `lastTradeSession`（成交所属美东时段）、`rawClose`（盈透 CLOSE 原值）、`closeChangedAt`（最近数值变化时间，仅诊断）、`referenceDate`（目标常规交易日）、`referenceSource`（IBKR_CLOSE 行情、IBKR_VERIFIED_CLOSE 同一交易日已核实的盈透缓存或 null）、`referenceStatus`（CONFIRMED、PENDING、MISSING、MISMATCH、STALE）。基准状态独立于价格。仅两者都通过时 `referenceReady=true`。后台按合约和日期异步校验，缺失时只复用当前交易日已经与落定日线核对的 CLOSE，`priorClose` 返回所用前收或待核实的行情原值。无数据库写入。
-  3.5.4 增加 `priceStatus`、`marketDataType`（1 实时、2 冻结、3 延迟、4 延迟冻结）、`priceSession`、`referenceReady`。
-  `lastAt` 与 `lastReceivedAt` 只记录 LAST 接收时间，`lastTradeAt` 来自盈透成交时间，`closeReceivedAt` 为 CLOSE 接收时间，`pnlReceivedAt` 为逐只盈亏接收时间。缺少时段或前收证据时保留原值，`change/changePct` 返回 null。
   与 App 同口径的派生项（3.0.4）：`change` = last − priorClose、`changePct`、`costBasis` = averageCost × quantity（App 的 Cost Basis）、`portfolioPct` = marketValue ÷ money.netLiquidation × 100（App 的 % of Portfolio），缺输入时为 null，均两位小数；
   `marketValue`、`dailyPnl`、`updatedAt` 来自盈透逐只盈亏；**`averageCost`（及 `costBasis`）与 `unrealizedPnl` 在生产实例取盈透账户更新推送**（3.4.6，与 App 同源，约 3 分钟一批；
   加仓当天持仓接口与逐只盈亏会按加仓前的成本给，见 ARCHITECTURE §20.8），数量与持仓不一致或推送没到时退回持仓接口 / 逐只盈亏的原值；开发实例始终用后者。盈透的市值按它自己的估值价算，**不一定等于 last × quantity**（实测 GOOG 估值 344.41、最新价 346.08）。
@@ -197,23 +174,21 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 
 ## 入场信号（第 4 期）
 
-判据版本 `sentinel-v1`（四门：趋势 / 定位 / 触发 / 风控，设计见 ARCHITECTURE §18）。每个交易日美东 18:10 评估判定日成分股 ∪ 当前池与持仓（去掉基准），22:00 补偿检查。仅补账本时可补取复权，不调用模型。
-
-3.5.3 起，单只只读试算返回 `rehabReady` 和 `rehabFetchedAt`，未就绪时仅供参考。评估列表、历史及信号详情的评估行保存当时的 `rehabFetchedAt`，历史无证据或从未获取时为空。正式评估要求时间严格晚于判定日美东 16:15，包括历史补跑。否则写 `SKIPPED_REHAB_NOT_READY`，结果、四门、指标和止损为空，不调模型、不发信号。审计关键项 `evaluationRehabReady` 检查跳过，`evaluationRehabCoverage` 核对已判定行的时间。旧记录无证据只计入 `summary.rehabEvidenceUnknown`，`rehabRefreshAnomaly` 提示刷新异常。
+判据版本 `sentinel-v1`（四门：趋势 / 定位 / 触发 / 风控，设计见 ARCHITECTURE §18）。每个交易日美东 18:10 评估全量成分股 ∪ 池与持仓（去掉基准），22:00 补偿检查；不调网关与模型。
 价量口径是**结构口径**：以判定日为基准前复权，价格调拆股、合股、送股、分拆、特别股息，不调普通分红；成交量只按股数比例调。
 
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/signals/evaluate/{symbol}?date=` | 单日判定。`date` 缺省取最近收盘落定的交易日，晚于它 409，非交易日 400。返回 `evaluation`（`status`、`gates[]` 每道门的 `verdict` PASS/FAIL/UNAVAILABLE、`criteria` 判据原文、`values` 代入值；`indicators`、`zones` 支撑区、`hitZone`、`exitPlan` 出场预案、`bonus` 加分项）、`droppedNonTradingDays`（交易日历之外被剔除的 K 线）、`missingTradingDays`、`thresholds` 参数全集 |
 | `GET /api/signals/replay/{symbol}?from&to&trades=false&stopAtr&half=false` | 区间回放，默认最近一年、最长 21 年。`days[]` 每天的状态、通过门数、首个未过的门、`outcome`（按边沿与冷却：SIGNAL / NO_SIGNAL / SUPPRESSED_EDGE / SUPPRESSED_COOLDOWN；历史上没有 AI 结论，不含否决层）、收盘、ATR、RVOL、命中区底、止损与止损距离，`gates` 为四门缩写（P 通过 / F 不过 / U 不可判定）；另给 `statusCounts` / `outcomeCounts`。`trades=true` 附每条信号的纸面交易 `trades[]`（次日开盘入场，`reason` STOP / CHANDELIER / TIME / OPEN，`r` 为 R 倍数、未平仓为 null，`mfeR` / `maeR`；价格为收盘落定日口径）；`stopAtr`（默认 2.0）与 `half`（+1R 减半仓）只改纸面交易的出场、不改判定，供同一批信号配对比较，`exitVariant` 写明所用变体 |
-| `POST /api/signals/evaluate?date=` | 提交评估作业（写库），返回 `{jobId}`。`date` 缺省取收盘落定日；过去的日期为补跑，产生的信号 `origin=BACKFILL`；晚于收盘落定日 409、非交易日 400、有作业在跑 409。最近落定日重跑保留已判定行。历史补跑可覆盖评估，复权未就绪时保留已有判定，已发信号不动 |
+| `POST /api/signals/evaluate?date=` | 提交评估作业（写库），返回 `{jobId}`。`date` 缺省取收盘落定日；过去的日期为补跑，产生的信号 `origin=BACKFILL`；晚于收盘落定日 409、非交易日 400、有作业在跑 409。同一天重跑：评估覆盖，已发出的信号不动 |
 | `GET /api/signals?from&to&status&scope=pool&origin` | 信号列表，默认最近 30 天、只看池与持仓（`scope=all` 含池外），`status` 逗号分隔。每条是 `{signal, base}`：`signal` 的价位为判定日口径（`close`、`stop`、`stopLeg` ATR/ZONE、`riskPerShare`、`plusOneR`、`chandelierStop`、`target`、`rewardRisk`、命中区、`bonus`），`status` NEW / ACKNOWLEDGED / DISMISSED / EXPIRED / VETOED，`expiresOn` 为判定日后第 2 个交易日（该日评估后 NEW 与 ACKNOWLEDGED 过期）；`base` 是 BASE 变体的账本行 |
 | `GET /api/signals/{id}` | 信号详情：`signal`、`evaluation`（当天评估行，`detail` 为判定明细）、`fingerprintMatches`（按当前库里数据重算的输入指纹与存档一致与否）、`recomputed`（存档没有明细时现场重算）、`tracks`（两个出场变体）；不存在 404 |
 | `POST /api/signals/{id}/status` | body `{"status": "ACKNOWLEDGED" \| "DISMISSED", "note": "..."}`。NEW → ACKNOWLEDGED / DISMISSED、ACKNOWLEDGED → DISMISSED，其余 409 |
 | `GET /api/signals/evaluations?date&outcome&gate&scope=all` | 某天的全部评估（回答"为什么没信号"）：状态、`outcome`、`gates` 缩写、通过门数、首个未过的门、`role`（POOL / HOLDING / UNIVERSE）、收盘、ATR、RVOL、区底、止损、`inputFingerprint`；`detail` 只给池与持仓、至少过三门、结果不是 NO_SIGNAL 的存，其余为 null（用单日判定接口现场看）。`outcome` 也接受 SKIPPED_* 状态名，`gate` 按首个未过的门过滤 |
 | `GET /api/signals/evaluations/{symbol}?from&to` | 单只评估历史，默认最近 90 天，倒序 |
 | `GET /api/signals/ledger?variant&status` | 纸面账本。`stats[]` 按变体（`BASE` 止损 2.0×ATR、`STOP_2_5` 止损 2.5×ATR，都不减半仓）、来源、模型裁决（`ai`：VETO 被否决 / ALLOW 调过模型并放行 / NONE 没有模型结论）分开：总数、未平、待入场、已平、胜率、每笔 R、每笔收益率；`pairedCount` / `pairedMeanReturnDiff` 为同一批已平仓信号上 STOP_2_5 − BASE 的收益率差；`entries[]` 为 `{signal, track}`。账本行 `status` PENDING_ENTRY / OPEN / CLOSED，`exitReason` STOP / CHANDELIER / TIME，价格为判定日口径，未平仓每天从信号日整段重算，`updatedThrough` 为算到的日期。**持有中的行另给当前价与浮动盈亏**（3.1.4 加）：`lastClose` 当前价（与 `entryPrice` 同为判定日口径，由同一个换算折回，持有期间拆股也可直接相减）、`lastCloseDate` 那根 K 线的日期、`unrealizedR` 浮动盈亏 ÷ R。三者只有 `status=OPEN` 才有值——待入场没有成本，已平仓看 `exitPrice` / `rMultiple`。**`lastCloseDate` 可能早于 `updatedThrough`**：标的停牌或缺 K 线时当前价会滞后，所以展示必须连日期一起给。`unrealizedR` 的 R = 判定日收盘 − **本变体**止损，故 BASE 与 STOP_2_5 通常不同（止损由区底腿决定时才相同）；浮动收益率两个变体则必然相同 |
-| `GET /api/signals/audit?date=` | 信号审计（收盘巡检第五段）：`evaluationExists` / `coverage`（3.4.0 起按 date 当天有效的目标核对，缺的在 `samples` 里点名）/ `ledgerCurrent` / `trackRehabReady`（待结算标的复权与日线）为关键项（美东 19:00 前缺评估只提示）；`summary.inScope` 和 `summary.outsideScope` 分别给出范围内外评估数，`evaluations` 仍为总数。提示项包括 `approximateScope`（早于首次同步）、`outsideScope`（旧记录保留）、`staleData`（超过目标 2% 才判不过）、`dataQuality`、`signalConsistency`（当天信号与重算后的评估不一致，信号保留）、`aiAnalyses`（当天模型分析里没有结论的次数与原因、证据核对不通过的条数）、`evaluationJob` 为提示项；休市日直接判过 |
+| `GET /api/signals/audit?date=` | 信号审计（收盘巡检第五段）：`evaluationExists` / `coverage`（3.4.0 起按 date 当天有效的目标核对，缺的在 `samples` 里点名）/ `ledgerCurrent` 为关键项（美东 19:00 前缺评估只提示）；`staleData`（超过目标 2% 才判不过）、`dataQuality`、`signalConsistency`（当天信号与重算后的评估不一致，信号保留）、`aiAnalyses`（当天模型分析里没有结论的次数与原因、证据核对不通过的条数）、`evaluationJob` 为提示项；休市日直接判过 |
 | `GET /api/signals/ai-input/{symbol}?date=` | 预览发给模型的输入（不调模型、不计费）：`meta`（行业、所属指数）、`signal`（四门判据原文、支撑区、止损、出场预案）、`technicals`（均线距离、ATR%、RVOL、20/60/250 日涨跌与相对 SPY 超额、52 周位置、最近 15 根日 K）、`valuation`（估值快照、静态市盈率 5 年分位）、`financials`（最近 8 个单季与 3 个年度的白名单科目，金额为百万美元 `*UsdM`；判定日早于今天 7 天以上时只给判定日已公布的期，口径同量化选股的可用日）、`calendarHint`（3.4.8 起以券商财报公告日为准：`source` BROKER_CALENDAR / PERIOD_END_RULE；`lastAnnounced` 判定日收盘价已反映的最近一次公告、`nextScheduled` 之后的第一次（`period`、`date`、`timing`、`tradingDaysAgo` / `tradingDaysAhead`；判定日当天盘前与盘中算已反映，盘后与时段未知算尚未反映、`tradingDaysAhead`=0）；`latestQuarterEnd`、`daysSinceLatestQuarterEnd`；`latestAnnouncedInFinancials` 为 false 表示刚公布的那一季报表还没进库；`note` 文字说明。没有公告日的标的（ETF、选股范围之外）按期末推算并注明）、`profile`、`caveats`。不含任何持仓与账户信息。当天不予判定 409 |
 | `GET /api/signals/bars/{symbol}?asOf&from&to` | 画图用的日 K：整段按结构口径换算（跨拆股连续），再折回 `asOf` 那天的价格尺度，与当天的信号价位（止损、+1R、支撑区）对齐。默认 `to` = 收盘落定日、`asOf` = `to`、`from` = `asOf` 往前一年，区间最长 3 年；`asOf` 当天没有 K 线时取之前最近一根定尺度。返回 `[{tradeDate, open, high, low, close, volume}]` |
 
@@ -273,7 +248,7 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 | `GET /api/selection/audit?date=` | 量化选股审计（统一审计结构，`check-daily.sh` 第六段）：关键项 `scored`（当天有评分）、`ratedShare`（可评级 ≥ 当天评分只数的 80%）、`valuationFresh`（当天评分的标的有估值 ≥ 90%；3.5.2 起分母是当天实际评分的集合，不再是今天的范围）；附评级分布、排除原因、各板块评级只数、接缝通过数、已知偏差 3.4.6 起另有非关键项 `financialsComplete`（季报到齐：公告后 45 天内未齐的续取个数；超过 45 天仍缺的逐只列出缺哪几类报表）。 |
 | `POST /api/selection/score?date=` | 重算某一天（异步作业 `SELECTION_SCORE`，只打分）。不是交易日或还没收盘落定的日子 400 |
 | `POST /api/selection/replay?from=&to=` | 历史重放（异步 `SELECTION_REPLAY`）：逐个交易日打分落库，`sbStreak` 按日期顺序接续，只到已收盘落定的那天 |
-| `POST /api/selection/daily?date=` | 每日作业（异步 `SELECTION_DAILY`）：估值快照续接 → 近 6 天发了财报的补取最近 4 季季报与近 3 个月估值 → 打分 → 模拟交易重算；定时任务美东 18:30，22:30 缺评分才补跑全套，只有模拟交易落后时仅补算模拟 |
+| `POST /api/selection/daily?date=` | 每日作业（异步 `SELECTION_DAILY`）：估值快照续接 → 近 6 天发了财报的补取最近 4 季季报与近 3 个月估值 → 打分 → 模拟交易重算；定时任务美东 18:30，22:30 评分缺失或模拟交易没算到当天时补跑 |
 | `GET /api/selection/seams?failedOnly=` | 接缝核对明细：盈透 conId、盈透与富途各自起止、重叠天数、比较对数、达标对数、最大单日收益差、是否通过。通过 = 比较 ≥ 60 对且 ≥ 95% 的对收益差 < 0.1%（股数变动除权日不比） |
 
 ### 量化选股·模拟交易（3.4.0）
@@ -287,10 +262,10 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/selection/sim` | 概况：`rules`（规则原文）、`account`、`startDate`（第一笔入场日）、`cash`、`positionsValue`（各笔最近收盘）、`equity`、`realized`、`unrealized`、`totalReturn`、`spySinceStart`、`markedThrough`（持仓估值里最早的收盘日）、各状态笔数、`targetAlerts`（已触及止盈目标、还没请求平仓的笔数）、`candidates`（最新评分日前 10 名：`state` 为 AVAILABLE / ACTIVE / FULL）；**3.4.1 起**有 `criteria`（「稳定盈利」判据，ARCHITECTURE §26.8，按逐日权益表最近一个收盘算：`start`、`asOf`、`days`、`accountReturn`、`annualized`（天数为 0 时 null）、`spyReturn`、`annualizedMet`（≥ 6%）、`beatSpy`（打平不算，SPY 缺失为 null）、`observationMet`、`observationEnds`、`verdict` = NOT_STARTED / OBSERVING / PASS / FAIL / UNDETERMINED） |
-| `GET /api/selection/sim/preview?symbol=` | 加入前预览（不写库），成功返回 `rehabReady=true`、`rehabFetchedAt`、`setupFingerprint`。评分日未落定或复权未就绪返回 409。其他字段：`setup`（评分日收盘、ATR、公式止损、实际止损与来源 `leg` = ATR / ZONE / CAP、压力区底）、`plannedEntryDate`、按评分日收盘估的股数与名义。不在前 10 名 400，已在池或池满 409，评分日判定不了（K 线不足、缺口、口径换算失败）409 |
-| `POST /api/selection/sim/trades?symbol=&setupFingerprint=` | 使用预览指纹加入（PENDING_ENTRY）。缺参数 400，事务内重算不一致 409，需重新预览。返回这一笔 |
+| `GET /api/selection/sim/preview?symbol=` | 加入前预览（不写库）：`setup`（评分日收盘、ATR、公式止损、实际止损与来源 `leg` = ATR / ZONE / CAP、压力区底）、`plannedEntryDate`、按评分日收盘估的股数与名义。不在前 10 名 400，已在池或池满 409，评分日判定不了（K 线不足、缺口、口径换算失败）409 |
+| `POST /api/selection/sim/trades?symbol=` | 加入（状态 PENDING_ENTRY），校验同 preview。返回这一笔 |
 | `POST /api/selection/sim/trades/{id}/close?note=` | 持有中的：记平仓请求，点击之后的第一个开盘价成交，`closeKind` = TAKE_PROFIT（触及过止盈目标）或 MANUAL；入场开盘之前的：直接撤销（CANCELLED）；已过入场开盘、作业还没记成持有的：记平仓请求。重复请求、已平仓或已取消 409 |
-| `GET /api/selection/sim/trades?status=` | 逐笔，含加入时的 `setupRehabFetchedAt` 和 `setupFingerprint`（旧记录可空），按加入时间倒序；`status` 取 pending_entry / open / closed / cancelled。字段：加入时的评分（日期、名次、评级、合成分）、定下的价位（`setupClose`、`setupAtr`、`formulaStop`、`stop`、`stopLeg`、`resistance`）、入场（日期、价、股数）、`plusOneR`、`target` 与 `targetSource`（RESISTANCE / FALLBACK_2R）、`targetHitDate`、`activeStop` 与 `chandelierActive`、平仓请求、结果（`exitReason` = STOP / CHANDELIER / TAKE_PROFIT / MANUAL、`pnl`、`returnPct`、`rMultiple`、`mfeR`、`maeR`）、持有中的 `lastClose` / `lastCloseDate` / `unrealizedPnl`、`spyReturn` 与 `excessReturn`（SPY 同一持有期）、影子变体（不做手动平仓、只按止损走：`shadowStatus`、`shadowPnl` 等）、`updatedThrough` |
+| `GET /api/selection/sim/trades?status=` | 逐笔，按加入时间倒序；`status` 取 pending_entry / open / closed / cancelled。字段：加入时的评分（日期、名次、评级、合成分）、定下的价位（`setupClose`、`setupAtr`、`formulaStop`、`stop`、`stopLeg`、`resistance`）、入场（日期、价、股数）、`plusOneR`、`target` 与 `targetSource`（RESISTANCE / FALLBACK_2R）、`targetHitDate`、`activeStop` 与 `chandelierActive`、平仓请求、结果（`exitReason` = STOP / CHANDELIER / TAKE_PROFIT / MANUAL、`pnl`、`returnPct`、`rMultiple`、`mfeR`、`maeR`）、持有中的 `lastClose` / `lastCloseDate` / `unrealizedPnl`、`spyReturn` 与 `excessReturn`（SPY 同一持有期）、影子变体（不做手动平仓、只按止损走：`shadowStatus`、`shadowPnl` 等）、`updatedThrough` |
 | `GET /api/selection/sim/trades/{id}` | `{trade, events}`：一笔与它的留痕。不存在 404 |
 | `GET /api/selection/sim/events?limit=` | 留痕（ADDED / FILLED / CANCELLED / TARGET_HIT / CLOSE_REQUESTED / CLOSED / WEEKLY_REPORT / WEEKLY_REGENERATED），新的在前 |
 | `GET /api/selection/sim/equity?from=&to=` | 逐日权益（收盘后的现金、持仓市值、权益、持仓笔数），默认最近一年 |
@@ -299,31 +274,25 @@ K 线字段：`tradeDate, open, high, low, close, lastClose, volume, turnover, t
 | `POST /api/selection/sim/weekly?weekEnd=&force=` | 生成周报（异步 `SELECTION_SIM_WEEKLY`）：先重算到最近收盘落定日；缺省为最近一个已收盘落定的交易日所在周，那周还没结束 400；已有的不覆盖，`force=true` 覆盖并留痕。定时任务周六美东 10:00 |
 | `POST /api/selection/sim/update?through=` | 重算（异步 `SELECTION_SIM`）：未完结的逐笔（含影子还没平仓的）从加入时的价位整段重算到 `through`（缺省 = 最近一个已收盘落定的交易日），**只往前走**；待成交的轮到入场日按等权定股数（同一天按请求先后分现金，买不起 1 股的取消并说明）；再补逐日权益。每日作业（18:30）打分之后也会跑一次，22:30 补偿检查发现没算到当天会补跑 |
 
-结算时检查 `simRehabReady`（实际账户关键项）。复权或落定日线不足则整批暂停，不更新交易、事件或权益。独立影子只更新影子数据与进度，`shadowRehabReady` 和 `shadowUpdated` 为提示项。
-
 审计：`GET /api/selection/audit` 增加 `simUpdated`（有需要算的笔数时为关键项：持有中的与入场日不晚于审计日的待成交都已算到审计日；3.4.2 起入场日在后的待成交不计入）与 `simTargetHits`（提示项：触及止盈目标、等你决定是否平仓的笔数与清单）。
 
 ## 实时报价（第 2 期·步骤 2，不落库）
 
 报价里有三个价格字段，别混用：`price` 是按时段取的有效价，`rthPrice` 是常规时段价（盘前盘后冻结在上个收盘），
 `lastClose` 是券商给的"昨收"。**盘前盘后 `lastClose` 不随时段推进**，仍是上一个常规时段的前收，
-展示基准用 `referenceClose`。常规时段按 `lastClose`，扩展时段按最近常规收盘 `rthPrice`。夜盘价量明确为零且收盘日匹配时显示无成交，涨跌为零。夜盘缺子结构、时段证据不足或基准冲突时涨跌为空。盘前、盘后无成交且收盘日匹配时延续原规则，盘前涨跌为零，盘后保留常规收盘相对昨收的涨跌。
-
-`GET /api/market/session`（3.5.4）返回美东时区 `zone`、`serverTime`、`marketDate`、`session`、`sessionTradeDate`、`lastRegularTradeDate`、`lastRegularClose`、`nextRegularOpen`、`nextTransition`、`halfDay`、`calendarReady`、`exchangeSession`、`futuSession`、`ibkrSession`、`sessionStart`、`ibkrStart`。时间为绝对时刻，日期按美东。夜盘归入相邻的下一交易日，半日标志随该交易日。日历不可用返回 UNKNOWN。盈透 WEEKEND 仅是观察窗口。
-
-报价的 `source` 为 FUTU，`marketState` 是富途原始状态，`sessionTradeDate` 为时段归属日，`sessionVolume` 与常规量 `volume` 分开。推送接收时间 `receivedAt`、基础报价时间 `quoteTime`、有效性确认时间 `confirmedAt` 含义不同。两家共用 `priceStatus` 枚举 LIVE、NO_TRADE、UNCONFIRMED、STALE、SUSPENDED、UNAVAILABLE、DELAYED、FROZEN、DELAYED_FROZEN。
+拿它算涨跌会与 `changeRate` 对不上；要展示基准价用 `referenceClose`（常规时段等于 `lastClose`，盘前盘后等于 `rthPrice`；3.5.2 起盘前 / 夜盘还没有成交时等于冻结的 `curPrice`、涨跌为 0，与券商一致）。
 
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/quotes` | 缓存里的全部最新报价 |
 | `GET /api/quotes/{symbol}` | 单个；未订阅或尚未收到推送 → 404 |
-| `GET /api/quotes/stream` | SSE：`event: quotes`（数组，只含上一帧后变过的）每秒最多一帧；`event: status` 每 15 秒；移除报价触发 `event: reset`，清空旧集合后接收剩余全量，空集合不再发 quotes。连接 30 分钟超时，客户端自动重连 |
-| `GET /api/quotes/status` | enabled / paused / desired / subscribed / deferredUnsubscribe / quota（usedQuota、remainQuota、byType）/ cached / totalPushes / pushesLastMinute / lastPushAt / streamClients / priceStatuses（按状态计数）/ lastError |
+| `GET /api/quotes/stream` | SSE：`event: quotes`（数组，只含上一帧后变过的）每秒最多一帧；`event: status` 每 15 秒；连接 30 分钟超时，客户端自动重连 |
+| `GET /api/quotes/status` | enabled / paused / desired / subscribed / deferredUnsubscribe / quota（usedQuota、remainQuota、byType）/ cached / totalPushes / pushesLastMinute / lastPushAt / streamClients / lastError |
 | `GET /api/quotes/subscriptions` | 轻量的订阅集合状态：desired / subscribed / paused（不含额度与推送统计，那些看 `/status`） |
 | `POST /api/quotes/subscriptions/reconcile` | 对账：期望 = 池 ∪ 持仓；返回 desired / subscribed / added / removed / deferred / error |
 | `POST /api/quotes/subscriptions/pause` / `resume` | 暂停（反订阅全部、清缓存）/ 恢复 |
 
-报价字段：`instrument, session(PRE|RTH|AFTER|OVERNIGHT|CLOSED|UNKNOWN), price, change, changeRate(百分数), open, high, low, rthPrice, lastClose, volume, turnover, preMarket{price,change,changeRate,volume}, afterMarket{…}, overnight{…}, quoteTime, receivedAt, suspended`。`price/change/changeRate` 是按时段取的有效价。
+报价字段：`instrument, session(PRE|RTH|AFTER|OVERNIGHT|CLOSED), price, change, changeRate(百分数), open, high, low, rthPrice, lastClose, volume, turnover, preMarket{price,change,changeRate,volume}, afterMarket{…}, overnight{…}, quoteTime, receivedAt, suspended`。`price/change/changeRate` 是按时段取的有效价。
 
 ## Actuator
 

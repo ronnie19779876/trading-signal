@@ -7,7 +7,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.jdkxx.trader.core.marketdata.jobs.JobContext;
-import org.jdkxx.trader.core.marketdata.jobs.JobWindow;
 import org.jdkxx.trader.domain.FinancialReport;
 import org.jdkxx.trader.domain.FinancialStatement;
 import org.jdkxx.trader.domain.selection.ValuationMetric;
@@ -112,16 +111,11 @@ public class SelectionDailyService {
     long catchingUp = refresh.stream().filter(r -> !recent.contains(r.id())).count();
     int ok = 0;
     int failed = 0;
-    fetch:
     for (int i = 0; i < refresh.size(); i++) {
       InstrumentRow r = refresh.get(i);
       ctx.progress("补取新公告 " + (i + 1) + "/" + refresh.size() + " " + r.symbol());
       try {
         for (FinancialStatement st : STATEMENTS) {
-          if (JobWindow.stop(ctx, 240)) {
-            ctx.partial("停止新公告请求，预留评分结算时间");
-            break fetch;
-          }
           List<FinancialReport> reports =
               fundamentals
                   .quarterlyFinancials(r.instrument(), st, REFRESH_PERIODS)
@@ -129,10 +123,6 @@ public class SelectionDailyService {
           financials.upsertAll(r.id(), reports);
         }
         for (ValuationMetric m : ValuationMetric.values()) {
-          if (JobWindow.stop(ctx, 240)) {
-            ctx.partial("停止新公告请求，预留评分结算时间");
-            break fetch;
-          }
           List<ValuationPoint> points =
               fundamentals
                   .valuationHistory(r.instrument(), m, ValuationRange.MONTH3)
@@ -152,10 +142,6 @@ public class SelectionDailyService {
     }
     if (failed > 0) {
       ctx.partial("新公告补取失败 " + failed + " 只");
-    }
-    if (ctx.cancelled()) {
-      ctx.partial("选股截止");
-      return "评分未执行";
     }
     String scored = scoring.scoreDay(date, ctx);
     // Simulated trading runs after scoring: it only uses daily bars and does not depend on the
@@ -192,7 +178,6 @@ public class SelectionDailyService {
     List<InstrumentRow> rows = targets.poolAndHoldings();
     int ok = 0;
     for (int i = 0; i < rows.size(); i++) {
-      if (JobWindow.stop(ctx, 240)) break;
       InstrumentRow r = rows.get(i);
       ctx.progress("池与持仓公告日 " + (i + 1) + "/" + rows.size() + " " + r.symbol());
       try {

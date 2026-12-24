@@ -155,49 +155,6 @@ class IbkrLiveAccountTest {
     }
   }
 
-  @Test
-  void accountUpdatesAndQuotesHaveSeparateWiresEvenWithOverlappingRequestNumbers() {
-    var market = new FakeWire();
-    var budget = new IbkrHoldingQuotes.Budget();
-    var book = new IbkrHoldingQuotes(market, budget, () -> rec);
-    var account = new IbkrLiveAccount(ACCT, rec, wire, budget, book);
-    var summary = new IbkrAccountSummaryFeed(wire);
-    summary.listener(ACCT, rec);
-    assertThat(summary.subscribe()).isTrue();
-    var feed = new IbkrPortfolioFeed(wire, () -> ACCT);
-    feed.onChange(account::onPortfolioChanged);
-    account.portfolio(feed);
-    feed.subscribe(false);
-    int positions = wire.next;
-    assertThat(account.subscribe()).isTrue();
-    wire.handlers.get(positions).item(pos(1, "TEST", 10));
-    wire.handlers.get(positions).end();
-    var portfolio = wire.handlers.get(IbkrSubscriptions.PORTFOLIO);
-    portfolio.item(feedRow(1, 10, 120, 15));
-    portfolio.end();
-    assertThat(rec.positions.getLast().getFirst().averageCost()).isEqualByComparingTo("120");
-    var tick = market.handlers.get(100);
-    tick.item(new IbkrAccounts.MarketDataTypeRow(1));
-    tick.item(new IbkrAccounts.TickRow(4, 130));
-    tick.item(new IbkrAccounts.TickRow(9, 128));
-    assertThat(rec.prices.getLast().priorClose()).isEqualByComparingTo("128");
-    var accountCalls =
-        org.mockito.Mockito.mockingDetails(wire.client).getInvocations().stream()
-            .map(i -> i.getMethod().getName())
-            .toList();
-    assertThat(accountCalls)
-        .contains(
-            "reqAccountUpdates", "reqAccountSummary", "reqPositionsMulti", "reqPnL", "reqPnLSingle")
-        .doesNotContain("reqMktData");
-    assertThat(org.mockito.Mockito.mockingDetails(market.client).getInvocations())
-        .extracting(i -> i.getMethod().getName())
-        .containsExactly("reqMktData");
-    account.stop();
-    assertThat(market.handlers).isEmpty();
-    assertThat(summary.subscribed()).isTrue();
-    assertThat(feed.subscribed()).isTrue();
-  }
-
   private final FakeWire wire = new FakeWire();
   private final Recorder rec = new Recorder();
   private final IbkrLiveAccount live = new IbkrLiveAccount(ACCT, rec, wire);
@@ -499,7 +456,7 @@ class IbkrLiveAccountTest {
         .reqMktData(
             anyInt(),
             c.capture(),
-            eq("375"),
+            eq(""),
             eq(false),
             eq(false),
             org.mockito.ArgumentMatchers.isNull());
@@ -942,32 +899,5 @@ class IbkrLiveAccountTest {
                 364.51)); // closing day: unrealized compared (raw per-position sum 22328.76)
 
     assertThat(rec.pnls).hasSize(1);
-  }
-
-  @Test
-  void enhancedQuoteRetriesPlainOnlyOnce() {
-    live.subscribe();
-    wire.handlers.get(POS).item(pos(208813720, "GOOG", 62));
-    wire.handlers.get(POS).end();
-    int enhanced = wire.next - 1;
-    var error =
-        new org.jdkxx.trader.gateway.RequestRejectedException(
-            org.jdkxx.trader.domain.Broker.IBKR, 10090, "permission");
-    wire.handlers.get(enhanced).error(error);
-    verify(wire.client).cancelMktData(enhanced);
-    wire.advance(Duration.ofSeconds(1));
-    wire.fire(Duration.ofSeconds(1));
-    int ordinary = wire.next - 1;
-    verify(wire.client)
-        .reqMktData(
-            eq(ordinary),
-            org.mockito.ArgumentMatchers.any(Contract.class),
-            eq(""),
-            eq(false),
-            eq(false),
-            org.mockito.ArgumentMatchers.isNull());
-    wire.handlers.get(ordinary).error(error);
-    assertThat(wire.next).isEqualTo(ordinary + 1);
-    assertThat(live.quoteCount()).isOne();
   }
 }

@@ -63,7 +63,6 @@ export const selectionApi = {
   scores: async (date?: string) => (await http.get<ScoreView[]>('/api/selection/scores', { params: date ? { date } : {} })).data,
   history: async (symbol: string, from?: string, to?: string) =>
     (await http.get<ScoreView[]>(`/api/selection/scores/${encodeURIComponent(symbol)}`, { params: { from, to } })).data,
-  /** simRehabReady covers the account. shadowRehabReady and shadowUpdated are advisory. */
   audit: async (date?: string) => (await http.get<AuditReport>('/api/selection/audit', { params: date ? { date } : {} })).data,
   // The input-coverage report scans several large tables (about 4 s in production, longer for the dev instance through the tunnel)
   inputs: async () => (await http.get<InputsReport>('/api/selection/inputs', { timeout: 60_000 })).data,
@@ -76,8 +75,6 @@ export type SimExitReason = 'STOP' | 'CHANDELIER' | 'TAKE_PROFIT' | 'MANUAL'
 
 /** One simulated trade; prices are on the score-date basis (a split while held rescales price and shares proportionally, amounts unchanged). Ratios are decimals. */
 export interface SimTrade {
-  setupRehabFetchedAt: string | null
-  setupFingerprint: string | null
   id: number
   rulesVersion: string
   instrumentId: number
@@ -189,9 +186,6 @@ export interface SimOverview {
 }
 
 export interface SimPreview {
-  rehabReady: boolean
-  rehabFetchedAt: string
-  setupFingerprint: string
   symbol: string
   rank: number
   scoreDate: string
@@ -303,7 +297,7 @@ export interface SimWeekly {
 export const simApi = {
   overview: async () => (await http.get<SimOverview>('/api/selection/sim')).data,
   preview: async (symbol: string) => (await http.get<SimPreview>('/api/selection/sim/preview', { params: { symbol } })).data,
-  add: async (symbol: string, setupFingerprint: string) => (await http.post<SimTrade>('/api/selection/sim/trades', null, { params: { symbol, setupFingerprint } })).data,
+  add: async (symbol: string) => (await http.post<SimTrade>('/api/selection/sim/trades', null, { params: { symbol } })).data,
   close: async (id: number, note?: string) =>
     (await http.post<SimTrade>(`/api/selection/sim/trades/${id}/close`, null, { params: note ? { note } : {} })).data,
   trades: async (status?: SimStatus) => (await http.get<SimTrade[]>('/api/selection/sim/trades', { params: status ? { status } : {} })).data,

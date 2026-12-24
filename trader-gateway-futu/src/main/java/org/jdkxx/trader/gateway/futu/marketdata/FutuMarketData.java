@@ -77,7 +77,6 @@ public final class FutuMarketData {
   private static final ZoneId HK = ZoneId.of("Asia/Hong_Kong");
 
   private final QotCalls qot;
-  private final RehabSendGate rehabGate = new RehabSendGate();
 
   /** Thread used to send follow-up pages (see historyPage). */
   private final Executor pager;
@@ -362,11 +361,6 @@ public final class FutuMarketData {
   }
 
   public CompletableFuture<List<RehabFactor>> rehab(Instrument instrument) {
-    return rehab(instrument, () -> true, false);
-  }
-
-  public CompletableFuture<List<RehabFactor>> rehab(
-      Instrument instrument, java.util.function.BooleanSupplier allowed, boolean slow) {
     QotRequestRehab.Request req =
         QotRequestRehab.Request.newBuilder()
             .setC2S(QotRequestRehab.C2S.newBuilder().setSecurity(FutuSecurities.of(instrument)))
@@ -375,7 +369,7 @@ public final class FutuMarketData {
             "request-rehab",
             "requestRehab " + instrument.symbol(),
             QotRequestRehab.Response.class,
-            c -> rehabGate.send(allowed, slow, () -> c.requestRehab(req)))
+            c -> c.requestRehab(req))
         .thenApply(rsp -> FutuRehabs.toFactors(instrument, rsp.getS2C().getRehabListList()));
   }
 

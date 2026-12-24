@@ -37,8 +37,7 @@ public class FundamentalsFacade {
     if ("MANUAL".equals(trigger) && valuation.asOfDate().isEmpty()) {
       throw new IllegalStateException(ValuationSnapshotService.OUTSIDE);
     }
-    return jobs.submit(
-        Jobs.VALUATION_SNAPSHOT, trigger, ctx -> valuation.run(ctx, "CATCHUP".equals(trigger)));
+    return jobs.submit(Jobs.VALUATION_SNAPSHOT, trigger, valuation::run);
   }
 
   public long refreshFinancials(String trigger, boolean all) {

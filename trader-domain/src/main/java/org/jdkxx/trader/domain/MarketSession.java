@@ -6,7 +6,5 @@ public enum MarketSession {
   RTH,
   AFTER,
   OVERNIGHT,
-  UNKNOWN,
-  WEEKEND,
   CLOSED
 }

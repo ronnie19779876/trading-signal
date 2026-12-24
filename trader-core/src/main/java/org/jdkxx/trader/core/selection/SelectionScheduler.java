@@ -18,10 +18,10 @@ import org.springframework.scheduling.annotation.Scheduled;
  * Scheduled jobs for quant selection (wired only on instances with schedule-enabled and
  * trader.selection.enabled). 18:30 US/Eastern daily scoring (after the 17:40 valuation snapshot and
  * the 18:10 signal evaluation; the simulated-trading recompute follows the scoring); 22:30
- * catch-up: rerun if scoring is missing, otherwise only catch up lagging simulated trades; Saturday
- * 09:00 refresh of announcement dates and security types, 10:00 simulated-trading weekly report.
- * Collision retries and SKIPPED records reuse {@link ScheduledSubmitter}. All four crons must be
- * present in the in-jar application.yml (ScheduledPlaceholdersTest).
+ * catch-up: rerun when today has no scores or the simulated trades were not computed through today;
+ * Saturday 09:00 refresh of announcement dates and security types, 10:00 simulated-trading weekly
+ * report. Collision retries and SKIPPED records reuse {@link ScheduledSubmitter}. All four crons
+ * must be present in the in-jar application.yml (ScheduledPlaceholdersTest).
  */
 public class SelectionScheduler {
 
@@ -66,13 +66,12 @@ public class SelectionScheduler {
 
   @Scheduled(cron = "${trader.selection.catchup-cron}", zone = "${trader.marketdata.zone}")
   public void catchUp() {
-    boolean scored;
     LocalDate today = LocalDate.now(clock.withZone(zone));
     try {
       if (!days.isTradingDay(Market.US, today)) {
         return;
       }
-      scored =
+      boolean scored =
           scores.latestDate(SelectionModel.VERSION).filter(d -> !d.isBefore(today)).isPresent();
       boolean simStale = sim.stale(today);
       if (scored && !simStale) {
@@ -84,12 +83,8 @@ public class SelectionScheduler {
       log.error("量化选股补偿检查失败：{}", e.toString());
       return;
     }
-    submitter.submitWhile(
-        "量化选股补偿",
-        scored ? SelectionJobs.SIM_UPDATE : SelectionJobs.DAILY,
-        "CATCHUP",
-        () -> facade.catchUp(today, scored, clock.withZone(zone)),
-        () -> clock.instant().isBefore(today.atTime(23, 20).atZone(zone).toInstant()));
+    submitter.submit(
+        "补跑量化选股评分", SelectionJobs.DAILY, "CATCHUP", () -> facade.daily("CATCHUP", today));
   }
 
   @Scheduled(cron = "${trader.selection.weekly-cron}", zone = "${trader.marketdata.zone}")

@@ -17,7 +17,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
@@ -97,10 +96,6 @@ final class IbkrConnection implements Transport {
     volatile EReader reader;
     volatile Thread pump;
     volatile boolean intentional;
-    final Instant created = Instant.now();
-    volatile boolean linkLost;
-    final Map<String, Integer> quoteFarms = new java.util.concurrent.ConcurrentHashMap<>();
-    volatile Instant farmReadyAt;
   }
 
   IbkrConnection(
@@ -388,22 +383,6 @@ final class IbkrConnection implements Transport {
    */
   CompletableFuture<List<Bar>> historicalDailyBars(
       Contract contract, String endDateTime, String duration, Duration timeout) {
-    return requestBars(contract, endDateTime, duration, timeout, false);
-  }
-
-  java.util.Optional<CompletableFuture<List<Bar>>> tryHoldingBar(
-      Contract contract, String end, RateLimiter history) {
-    if (!isConnected() || !limiter.tryAcquire() || !history.tryAcquire())
-      return java.util.Optional.empty();
-    return java.util.Optional.of(requestBars(contract, end, "1 D", Duration.ofSeconds(15), true));
-  }
-
-  private CompletableFuture<List<Bar>> requestBars(
-      Contract contract,
-      String endDateTime,
-      String duration,
-      Duration timeout,
-      boolean permitHeld) {
     int id = registry.nextId();
     CompletableFuture<List<Bar>> f =
         registry.open(
@@ -414,7 +393,6 @@ final class IbkrConnection implements Transport {
             timeout);
     sendWithId(
         id,
-        permitHeld,
         c ->
             c.reqHistoricalData(
                 id, contract, endDateTime, duration, "1 day", "TRADES", 1, 1, false, null));
@@ -472,52 +450,13 @@ final class IbkrConnection implements Transport {
   // ------------------------------------------------------------------ standing subscriptions (live
   // account)
 
-  private java.util.function.IntConsumer quoteSignal = code -> {};
-
-  void onQuoteSignal(java.util.function.IntConsumer signal) {
-    quoteSignal = signal;
-  }
-
-  Instant farmReadyAt() {
-    var s = session;
-    return s == null ? null : s.farmReadyAt;
-  }
-
-  static boolean marketReady(Map<String, Integer> farms) {
-    return farms.entrySet().stream()
-        .anyMatch(
-            e ->
-                (e.getValue() == 2104 || e.getValue() == 2108)
-                    && e.getKey().toLowerCase(java.util.Locale.ROOT).startsWith("us"));
-  }
-
-  boolean quoteFarmReady() {
-    Session s = session;
-    if (s == null || s.linkLost || !isConnected()) return false;
-    return marketReady(s.quoteFarms);
-  }
-
-  IbkrHoldingQuotes.Send tryQuote(Object token, Consumer<EClientSocket> action) {
-    Session s = session;
-    if (s == null || token != s || !isConnected()) return IbkrHoldingQuotes.Send.FAILED;
-    if (!limiter.tryAcquire()) return IbkrHoldingQuotes.Send.BUSY;
-    try {
-      action.accept(s.client);
-      return IbkrHoldingQuotes.Send.SENT;
-    } catch (RuntimeException failure) {
-      log.warn("持仓行情发送失败 {}", failure.getClass().getSimpleName());
-      return IbkrHoldingQuotes.Send.FAILED;
-    }
-  }
-
   /**
    * Identity of the current session: subscribers use it to tell whether an old reqId is still alive
    * (on a 1101 data loss the session stays the same, so they must cancel first and then
    * re-subscribe).
    */
   Object sessionToken() {
-    Session s = session;
-    return s == null || s.closed.get() ? null : s;
+    return session;
   }
 
   int nextId() {
@@ -552,18 +491,14 @@ final class IbkrConnection implements Transport {
    * registry is failed.
    */
   private void sendWithId(int id, Consumer<EClientSocket> action) {
-    sendWithId(id, false, action);
-  }
-
-  private void sendWithId(int id, boolean permitHeld, Consumer<EClientSocket> action) {
     Session s = session;
     if (!isConnected()) {
       registry.fail(id, new NotConnectedException(Broker.IBKR, "尚未连接"));
       return;
     }
     try {
-      if (!permitHeld) limiter.acquire();
-      if (registry.isPending(id)) action.accept(s.client);
+      limiter.acquire();
+      action.accept(s.client);
     } catch (RuntimeException e) {
       registry.fail(id, e);
     }
@@ -693,21 +628,6 @@ final class IbkrConnection implements Transport {
     @Override
     public void onSystemMessage(int code, String message) {
       if (current()) {
-        if (code == 1100) s.linkLost = true;
-        if (code == 1101 || code == 1102) s.linkLost = false;
-        if (code == 2104 || code == 2103 || code == 2108 || code == 2119) {
-          String text = message == null ? "" : message;
-          s.quoteFarms.put(text.substring(text.lastIndexOf(':') + 1).trim(), code);
-          if (s.farmReadyAt == null && marketReady(s.quoteFarms)) s.farmReadyAt = Instant.now();
-        }
-        if (code == 326
-            || code == 1100
-            || code == 1101
-            || code == 1102
-            || code == 2104
-            || code == 2103
-            || code == 2108
-            || code == 2119) quoteSignal.accept(code);
         systemMessage(code, message);
       }
     }

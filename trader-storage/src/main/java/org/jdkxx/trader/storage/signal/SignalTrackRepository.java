@@ -58,9 +58,8 @@ public class SignalTrackRepository {
       long signalId, String variant, java.math.BigDecimal stop, java.math.BigDecimal plusOneR) {
     jdbc.update(
         """
-        INSERT INTO signal_track (signal_id, variant, status, stop, plus_one_r) VALUES (?, ?, 'PENDING_ENTRY', ?, ?)
-        ON CONFLICT (signal_id, variant) DO NOTHING\
-        """,
+                INSERT INTO signal_track (signal_id, variant, status, stop, plus_one_r) VALUES (?, ?, 'PENDING_ENTRY', ?, ?)
+                ON CONFLICT (signal_id, variant) DO NOTHING""",
         signalId,
         variant,
         stop,
@@ -74,12 +73,11 @@ public class SignalTrackRepository {
   public void update(SignalTrackRow r) {
     jdbc.update(
         """
-        UPDATE signal_track SET status = ?, entry_date = ?, entry_price = ?, touched_plus_one_r = ?, exit_date = ?,
-               exit_price = ?, exit_reason = ?, r_multiple = ?, return_pct = ?, mfe_r = ?, mae_r = ?,
-               last_close = ?, last_close_date = ?, unrealized_r = ?, bars_held = ?,
-               updated_through = ?, updated_at = now()
-        WHERE signal_id = ? AND variant = ?\
-        """,
+                UPDATE signal_track SET status = ?, entry_date = ?, entry_price = ?, touched_plus_one_r = ?, exit_date = ?,
+                       exit_price = ?, exit_reason = ?, r_multiple = ?, return_pct = ?, mfe_r = ?, mae_r = ?,
+                       last_close = ?, last_close_date = ?, unrealized_r = ?, bars_held = ?,
+                       updated_through = ?, updated_at = now()
+                WHERE signal_id = ? AND variant = ?""",
         r.status(),
         r.entryDate() == null ? null : Date.valueOf(r.entryDate()),
         r.entryPrice(),
@@ -129,8 +127,7 @@ public class SignalTrackRepository {
     StringBuilder sql =
         new StringBuilder(
             """
-            SELECT t.* FROM signal_track t JOIN entry_signal s ON s.id = t.signal_id WHERE 1 = 1\
-            """);
+                SELECT t.* FROM signal_track t JOIN entry_signal s ON s.id = t.signal_id WHERE 1 = 1""");
     List<Object> args = new ArrayList<>();
     if (variant != null) {
       sql.append(" AND t.variant = ?");
@@ -152,58 +149,11 @@ public class SignalTrackRepository {
     Long n =
         jdbc.queryForObject(
             """
-            SELECT count(*) FROM signal_track t JOIN entry_signal s ON s.id = t.signal_id
-            WHERE t.status <> 'CLOSED' AND s.trade_date < ? AND (t.updated_through IS NULL OR t.updated_through < ?)\
-            """,
+                SELECT count(*) FROM signal_track t JOIN entry_signal s ON s.id = t.signal_id
+                WHERE t.status <> 'CLOSED' AND s.trade_date < ? AND (t.updated_through IS NULL OR t.updated_through < ?)""",
             Long.class,
             Date.valueOf(date),
             Date.valueOf(date));
     return n == null ? 0 : n;
-  }
-
-  public List<Long> activeInstrumentIds() {
-    return jdbc.queryForList(
-        """
-        SELECT DISTINCT s.instrument_id FROM signal_track t JOIN entry_signal s ON s.id=t.signal_id
-        WHERE t.status <> 'CLOSED'
-        """,
-        Long.class);
-  }
-
-  /** Earliest required bar per instrument, including days missed during an outage. */
-  public java.util.Map<Long, LocalDate> dueFrom(LocalDate d) {
-    java.util.Map<Long, LocalDate> out = new java.util.LinkedHashMap<>();
-    jdbc.query(
-        """
-        SELECT s.instrument_id, min(s.trade_date) AS first_day
-        FROM signal_track t JOIN entry_signal s ON s.id=t.signal_id
-        WHERE t.status <> 'CLOSED' AND s.trade_date < ?
-          AND (t.updated_through IS NULL OR t.updated_through < ?)
-        GROUP BY s.instrument_id
-        """,
-        rs -> {
-          out.put(rs.getLong(1), rs.getDate(2).toLocalDate());
-        },
-        Date.valueOf(d),
-        Date.valueOf(d));
-    return out;
-  }
-
-  @org.springframework.transaction.annotation.Transactional
-  public void updateVariants(List<SignalTrackRow> results) {
-    results.forEach(this::update);
-  }
-
-  public java.util.Map<Long, LocalDate> activeFrom(LocalDate through) {
-    java.util.Map<Long, LocalDate> out = new java.util.LinkedHashMap<>();
-    jdbc.query(
-        "SELECT s.instrument_id,min(s.trade_date) FROM signal_track t JOIN entry_signal s ON"
-            + " s.id=t.signal_id WHERE t.status<>'CLOSED' AND s.trade_date<=? GROUP BY"
-            + " s.instrument_id",
-        rs -> {
-          out.put(rs.getLong(1), rs.getObject(2, LocalDate.class));
-        },
-        Date.valueOf(through));
-    return out;
   }
 }

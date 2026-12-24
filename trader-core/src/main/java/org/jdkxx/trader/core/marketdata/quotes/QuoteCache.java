@@ -11,7 +11,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 import org.jdkxx.trader.domain.Instrument;
 import org.jdkxx.trader.domain.Quote;
-import org.jdkxx.trader.domain.SessionClock;
 
 /**
  * In-memory cache of the latest quotes (not persisted) plus push statistics (total, last time,
@@ -29,56 +28,6 @@ import org.jdkxx.trader.domain.SessionClock;
  * not atomic together).
  */
 public class QuoteCache {
-  private final java.util.function.Supplier<SessionClock.View> sessions;
-  private volatile boolean connected = true;
-
-  private record Window(
-      org.jdkxx.trader.domain.MarketSession session,
-      java.time.LocalDate date,
-      java.time.LocalDate close,
-      boolean connected) {}
-
-  private Window window;
-
-  QuoteCache() {
-    this(null);
-  }
-
-  public QuoteCache(java.util.function.Supplier<SessionClock.View> sessions) {
-    this.sessions = sessions;
-  }
-
-  public void disconnected() {
-    connected = false;
-  }
-
-  public synchronized void connected() {
-    clear();
-    connected = true;
-  }
-
-  private synchronized void refresh() {
-    if (sessions != null) refresh(sessions.get());
-  }
-
-  private synchronized void refresh(SessionClock.View view) {
-    var next =
-        new Window(
-            view.futuSession(), view.sessionTradeDate(), view.lastRegularTradeDate(), connected);
-    if (next.equals(window)) return;
-    window = next;
-    for (var item : quotes.values()) {
-      var q = item.quote();
-      var updated = SessionQuotes.resolve(q, q, view, next.connected());
-      if (!updated.equals(q)) put(updated);
-    }
-  }
-
-  private void put(Quote q) {
-    long v = version.get() + 1;
-    quotes.put(q.instrument(), new Versioned(q, v));
-    version.set(v);
-  }
 
   private final ConcurrentHashMap<Instrument, Versioned> quotes = new ConcurrentHashMap<>();
   private final AtomicLong version = new AtomicLong();
@@ -90,15 +39,9 @@ public class QuoteCache {
   public record Versioned(Quote quote, long version) {}
 
   public synchronized void accept(Quote q) {
-    if (sessions != null) {
-      if (!connected) return;
-      var view = sessions.get();
-      refresh(view);
-      var previous = quotes.get(q.instrument());
-      if (previous != null && previous.quote().receivedAt().isAfter(q.receivedAt())) return;
-      q = SessionQuotes.resolve(q, previous == null ? null : previous.quote(), view, true);
-    }
-    put(q);
+    long v = version.get() + 1;
+    quotes.put(q.instrument(), new Versioned(q, v));
+    version.set(v);
     pushes.incrementAndGet();
     Instant now = q.receivedAt();
     lastPushAt = now;
@@ -111,14 +54,12 @@ public class QuoteCache {
     perSecond.incrementAndGet(i);
   }
 
-  public synchronized Optional<Quote> get(Instrument instrument) {
-    refresh();
+  public Optional<Quote> get(Instrument instrument) {
     Versioned v = quotes.get(instrument);
     return Optional.ofNullable(v).map(Versioned::quote);
   }
 
-  public synchronized List<Quote> all() {
-    refresh();
+  public List<Quote> all() {
     List<Quote> out = new ArrayList<>(quotes.size());
     quotes.values().forEach(v -> out.add(v.quote()));
     out.sort((a, b) -> a.instrument().symbol().compareTo(b.instrument().symbol()));
@@ -126,8 +67,7 @@ public class QuoteCache {
   }
 
   /** Quotes whose version is greater than sinceVersion, sorted by symbol. */
-  public synchronized List<Quote> changedSince(long sinceVersion) {
-    refresh();
+  public List<Quote> changedSince(long sinceVersion) {
     List<Quote> out = new ArrayList<>();
     for (Versioned v : quotes.values()) {
       if (v.version() > sinceVersion) {
@@ -138,28 +78,16 @@ public class QuoteCache {
     return out;
   }
 
-  public synchronized long currentVersion() {
-    refresh();
+  public long currentVersion() {
     return version.get();
   }
 
-  private volatile long removedAt;
-
-  long removedAt() {
-    return removedAt;
-  }
-
-  public synchronized void remove(Collection<Instrument> instruments) {
-    int before = quotes.size();
+  public void remove(Collection<Instrument> instruments) {
     instruments.forEach(quotes::remove);
-    if (before != quotes.size()) removedAt = version.incrementAndGet();
   }
 
-  public synchronized void clear() {
-    if (!quotes.isEmpty()) {
-      quotes.clear();
-      removedAt = version.incrementAndGet();
-    }
+  public void clear() {
+    quotes.clear();
   }
 
   public int size() {

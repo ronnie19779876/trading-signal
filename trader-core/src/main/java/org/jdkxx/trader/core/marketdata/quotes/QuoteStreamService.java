@@ -27,8 +27,6 @@ public class QuoteStreamService implements AutoCloseable {
   private static final Logger log = LoggerFactory.getLogger(QuoteStreamService.class);
 
   public interface Sink {
-    default void reset() throws Exception {}
-
     void quotes(List<Quote> changed) throws Exception;
 
     void status(Object status) throws Exception;
@@ -38,7 +36,6 @@ public class QuoteStreamService implements AutoCloseable {
 
   private static final class Client {
     final Sink sink;
-    volatile boolean ready;
     long version;
     long lastStatusAt;
 
@@ -70,7 +67,6 @@ public class QuoteStreamService implements AutoCloseable {
   public void register(Sink sink) {
     Client c = new Client(sink, 0);
     clients.add(c);
-
     try {
       sink.status(status.get());
       // Version before the scan (see QuoteCache): a quote put after it is either in this frame or
@@ -82,7 +78,6 @@ public class QuoteStreamService implements AutoCloseable {
         sink.quotes(all);
       }
       c.lastStatusAt = System.currentTimeMillis();
-      c.ready = true;
     } catch (Exception e) {
       drop(c);
     }
@@ -102,12 +97,9 @@ public class QuoteStreamService implements AutoCloseable {
     long current = cache.currentVersion();
     Object st = null;
     for (Client c : clients) {
-      if (!c.ready) continue;
       try {
         if (current > c.version) {
-          boolean reset = cache.removedAt() > c.version;
-          if (reset) c.sink.reset();
-          List<Quote> changed = reset ? cache.all() : cache.changedSince(c.version);
+          List<Quote> changed = cache.changedSince(c.version);
           c.version = current;
           if (!changed.isEmpty()) {
             c.sink.quotes(changed);

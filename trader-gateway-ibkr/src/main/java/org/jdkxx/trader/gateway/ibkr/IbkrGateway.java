@@ -18,6 +18,7 @@ import org.jdkxx.trader.common.ratelimit.RateLimitExceededException;
 import org.jdkxx.trader.common.ratelimit.RateLimitSpec;
 import org.jdkxx.trader.common.ratelimit.RateLimiter;
 import org.jdkxx.trader.common.ratelimit.SlidingWindowRateLimiter;
+import org.jdkxx.trader.common.ratelimit.TokenBucketRateLimiter;
 import org.jdkxx.trader.domain.AccountKind;
 import org.jdkxx.trader.domain.AccountRef;
 import org.jdkxx.trader.domain.AccountSummary;
@@ -69,13 +70,6 @@ public class IbkrGateway
   private static final Logger log = LoggerFactory.getLogger(IbkrGateway.class);
 
   private final IbkrProperties props;
-  private final IbkrQuoteChannel quotes;
-
-  @Override
-  public org.jdkxx.trader.domain.QuoteLink quoteLink() {
-    return quotes == null ? org.jdkxx.trader.domain.QuoteLink.idle() : quotes.snapshot();
-  }
-
   private final ScheduledExecutorService scheduler;
   private final ExecutorService dispatch;
   private final IbkrFacts facts = new IbkrFacts();
@@ -138,17 +132,10 @@ public class IbkrGateway
    *     instance only: {@code trader.environment=PROD})
    */
   public IbkrGateway(IbkrProperties props, boolean portfolioFeedEnabled) {
-    this(props, portfolioFeedEnabled, null);
-  }
-
-  IbkrGateway(IbkrProperties props, boolean portfolioFeedEnabled, Integer identity) {
     props.validate();
-    if (identity != null && (identity <= 0 || identity.equals(props.clientId())))
-      throw new IllegalStateException("行情客户端身份必须为独立正整数");
     this.props = props;
     this.portfolioFeedEnabled = portfolioFeedEnabled && props.enabled();
     if (!props.enabled()) {
-      quotes = null;
       scheduler = null;
       dispatch = null;
       connection = null;
@@ -161,25 +148,23 @@ public class IbkrGateway
     IbkrRequestRegistry registry =
         new IbkrRequestRegistry(scheduler, dispatch, props.requestTimeout());
     subscriptions = new IbkrSubscriptions(dispatch);
-    var shared = messageBudget(props.messageRatePerSecond());
-    quotes =
-        identity == null
-            ? null
-            : new IbkrQuoteChannel(props, identity, shared, scheduler, dispatch, quoteBudget);
-    connection = new IbkrConnection(props, registry, subscriptions, facts, dispatch, shared);
+    connection =
+        new IbkrConnection(
+            props,
+            registry,
+            subscriptions,
+            facts,
+            dispatch,
+            new TokenBucketRateLimiter(
+                "ibkr-messages",
+                props.messageRatePerSecond(),
+                props.messageRatePerSecond(),
+                Duration.ofSeconds(30)));
     supervisor =
         new ConnectionSupervisor(
             Broker.IBKR, "盈透网关", connection, props.supervisorSettings(), scheduler);
     connection.onClosed(supervisor::onTransportClosed);
     connection.onDataLost(supervisor::notifyDataLost);
-    connection.onQuoteSignal(
-        code -> {
-          if (code == 326)
-            scheduler.execute(
-                () ->
-                    supervisor.reportFatal(
-                        new GatewayException(Broker.IBKR, 326, "盈透账户客户端身份冲突", false)));
-        });
     supervisor.addListener(
         new GatewayListener() {
           @Override
@@ -208,9 +193,6 @@ public class IbkrGateway
           public void onDisconnected(Broker broker, String reason) {
             dispatch.execute(
                 () -> {
-                  // Disconnect notifications can race the next successful connection.
-                  // Drop old timers, but do not tear down a replacement session.
-                  if (live != null && !connection.isConnected()) live.stop();
                   if (summaryFeed != null) {
                     summaryFeed
                         // pending snapshot requests fail right away instead of waiting out the 90
@@ -223,14 +205,6 @@ public class IbkrGateway
                 });
           }
         });
-  }
-
-  static RateLimiter messageBudget(int configured) {
-    return new SlidingWindowRateLimiter(
-        "ibkr-messages",
-        new RateLimitSpec(Math.min(40, configured), Duration.ofSeconds(1)),
-        Duration.ZERO,
-        Duration.ofSeconds(30));
   }
 
   private static java.util.concurrent.ThreadFactory named(String name) {
@@ -375,62 +349,6 @@ public class IbkrGateway
             });
   }
 
-  // Yield while selection resolves a contract or has a history request in flight.
-  private final java.util.concurrent.atomic.AtomicInteger selectionHistory =
-      new java.util.concurrent.atomic.AtomicInteger();
-  private volatile Instant historyBackoff = Instant.EPOCH;
-
-  private void checkHistoryBackoff() {
-    if (Instant.now().isBefore(historyBackoff)) throw new RateLimitExceededException("盈透历史行情退避中");
-  }
-
-  private <T> CompletableFuture<T> observePacing(CompletableFuture<T> request) {
-    return request.whenComplete(
-        (value, error) -> {
-          Throwable cause = error instanceof CompletionException ? error.getCause() : error;
-          if (cause instanceof RequestRejectedException r
-              && (r.code() == 420
-                  || (r.code() == 162
-                      && String.valueOf(r.getMessage())
-                          .toLowerCase(java.util.Locale.ROOT)
-                          .contains("pacing")))) historyBackoff = Instant.now().plusSeconds(60);
-        });
-  }
-
-  @Override
-  public java.util.Optional<CompletableFuture<List<SplitAdjustedBar>>> tryHoldingBar(
-      long id, LocalDate day) {
-    // Current holdings already carry a conId. SMART avoids a separate contract lookup.
-    var contract = IbkrContracts.byConId(id);
-    contract.secType("STK");
-    contract.currency("USD");
-    if (!isConnected() || Instant.now().isBefore(historyBackoff) || selectionHistory.get() > 0)
-      return java.util.Optional.empty();
-    String end = day.format(TWS_DAY) + " 23:59:59 US/Eastern";
-    return connection
-        .tryHoldingBar(contract, end, historicalPacing)
-        .map(f -> observePacing(f).thenApply(bars -> IbkrBars.toSplitAdjusted(bars, day, day)));
-  }
-
-  private <T> CompletableFuture<T> selectionRequest(
-      long id, java.util.function.Function<Contract, CompletableFuture<T>> send) {
-    selectionHistory.incrementAndGet();
-    try {
-      checkHistoryBackoff();
-      historicalPacing.acquire();
-      return historicalContract(id)
-          .thenCompose(
-              contract -> {
-                checkHistoryBackoff();
-                return observePacing(send.apply(contract));
-              })
-          .whenComplete((result, error) -> selectionHistory.decrementAndGet());
-    } catch (RuntimeException ex) {
-      selectionHistory.decrementAndGet();
-      return CompletableFuture.failedFuture(ex);
-    }
-  }
-
   @Override
   public CompletableFuture<List<SplitAdjustedBar>> splitAdjustedDailyBars(
       long conId, LocalDate from, LocalDate to) {
@@ -442,11 +360,16 @@ public class IbkrGateway
       return CompletableFuture.failedFuture(
           new NotConnectedException(Broker.IBKR, status().detail()));
     }
+    try {
+      historicalPacing.acquire();
+    } catch (RateLimitExceededException e) {
+      return CompletableFuture.failedFuture(e);
+    }
     long days = ChronoUnit.DAYS.between(from, to) + 1;
     String duration = days <= 365 ? days + " D" : ((days + 364) / 365) + " Y";
     String end = to.format(TWS_DAY) + " 23:59:59 US/Eastern";
-    return selectionRequest(
-            conId,
+    return historicalContract(conId)
+        .thenCompose(
             contract -> connection.historicalDailyBars(contract, end, duration, HISTORICAL_TIMEOUT))
         .thenApply(bars -> IbkrBars.toSplitAdjusted(bars, from, to));
   }
@@ -461,8 +384,13 @@ public class IbkrGateway
       return CompletableFuture.failedFuture(
           new NotConnectedException(Broker.IBKR, status().detail()));
     }
-    return selectionRequest(
-            conId, contract -> connection.headTimestamp(contract, HEAD_TIMESTAMP_TIMEOUT))
+    try {
+      historicalPacing.acquire();
+    } catch (RateLimitExceededException e) {
+      return CompletableFuture.failedFuture(e);
+    }
+    return historicalContract(conId)
+        .thenCompose(contract -> connection.headTimestamp(contract, HEAD_TIMESTAMP_TIMEOUT))
         .thenApply(
             ts -> {
               LocalDate day = IbkrBars.headDay(ts);
@@ -619,7 +547,6 @@ public class IbkrGateway
     if (!props.enabled()) {
       return;
     }
-    if (quotes == null) throw new IllegalStateException("未配置独立行情连接");
     liveIntent = true;
     dispatch.execute(
         () -> {
@@ -639,7 +566,6 @@ public class IbkrGateway
                 accountId);
           }
           if (live != null && live.accountId.equals(accountId)) {
-            quotes.listener(listener);
             live.listener(listener);
             live.portfolio(portfolioFeed());
             if (!live.subscribed() && isConnected()) {
@@ -650,8 +576,7 @@ public class IbkrGateway
           if (live != null) {
             live.stop();
           }
-          quotes.listener(listener);
-          live = new IbkrLiveAccount(accountId, listener, new LiveWire(), quoteBudget, quotes);
+          live = new IbkrLiveAccount(accountId, listener, new LiveWire());
           live.portfolio(portfolioFeed());
           if (isConnected()) {
             live.subscribe();
@@ -686,9 +611,6 @@ public class IbkrGateway
     return liveIntent;
   }
 
-  // Retain the rolling limits through idle stop/start.
-  private final IbkrHoldingQuotes.Budget quoteBudget = new IbkrHoldingQuotes.Budget();
-
   /**
    * Seam between the subscribers and the connection. {@link #later} runs its task on the dispatch
    * thread (the scheduler only provides the timing), keeping every subscriber callback on dispatch.
@@ -697,17 +619,6 @@ public class IbkrGateway
     @Override
     public Object sessionToken() {
       return connection.sessionToken();
-    }
-
-    @Override
-    public boolean farmReady() {
-      return connection.quoteFarmReady();
-    }
-
-    @Override
-    public IbkrHoldingQuotes.Send tryQuote(
-        Object token, java.util.function.Consumer<com.ib.client.EClientSocket> request) {
-      return connection.tryQuote(token, request);
     }
 
     @Override
@@ -777,7 +688,6 @@ public class IbkrGateway
     } catch (RuntimeException e) {
       log.warn("断开盈透网关时出错：{}", e.toString());
     }
-    if (quotes != null && !dispatch.isShutdown()) dispatch.execute(quotes::shutdown);
     connection.shutdown();
     dispatch.shutdown();
     scheduler.shutdown();

@@ -52,6 +52,3 @@ docs/postman/postman/
 docs/postman/trading-signal/
 docs/postman/*.environment.yaml
 
-# Local Codex instructions
-/AGENTS.md
-

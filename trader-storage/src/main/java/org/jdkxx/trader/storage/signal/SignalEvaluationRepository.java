@@ -24,17 +24,17 @@ public class SignalEvaluationRepository {
 
   private static final String SELECT =
       """
-      SELECT e.*, i.symbol FROM signal_evaluation e JOIN instrument i ON i.id = e.instrument_id
-      """;
+            SELECT e.*, i.symbol FROM signal_evaluation e JOIN instrument i ON i.id = e.instrument_id
+            """;
 
   /** For lists: leaves out the decision details (jsonb, several KB per row, 500+ rows per day). */
   private static final String SELECT_LIGHT =
       """
-      SELECT e.instrument_id, e.trade_date, e.ruleset_version, e.status, e.status_detail, e.outcome, e.gates, e.gates_passed,
-             e.first_blocking_gate, e.role, e.close, e.atr14, e.rvol, e.zone_bottom, e.stop, e.stop_distance,
-             e.input_fingerprint, NULL::text AS detail, e.job_run_id, e.evaluated_at, e.rehab_fetched_at, i.symbol
-      FROM signal_evaluation e JOIN instrument i ON i.id = e.instrument_id
-      """;
+            SELECT e.instrument_id, e.trade_date, e.ruleset_version, e.status, e.status_detail, e.outcome, e.gates, e.gates_passed,
+                   e.first_blocking_gate, e.role, e.close, e.atr14, e.rvol, e.zone_bottom, e.stop, e.stop_distance,
+                   e.input_fingerprint, NULL::text AS detail, e.job_run_id, e.evaluated_at, i.symbol
+            FROM signal_evaluation e JOIN instrument i ON i.id = e.instrument_id
+            """;
 
   private static final RowMapper<SignalEvaluationRow> MAPPER =
       (rs, n) ->
@@ -59,10 +59,7 @@ public class SignalEvaluationRepository {
               rs.getString("input_fingerprint"),
               rs.getString("detail"),
               rs.getObject("job_run_id") == null ? null : rs.getLong("job_run_id"),
-              rs.getTimestamp("evaluated_at").toInstant(),
-              rs.getTimestamp("rehab_fetched_at") == null
-                  ? null
-                  : rs.getTimestamp("rehab_fetched_at").toInstant());
+              rs.getTimestamp("evaluated_at").toInstant());
 
   private final JdbcTemplate jdbc;
 
@@ -84,19 +81,17 @@ public class SignalEvaluationRepository {
     }
     jdbc.batchUpdate(
         """
-        INSERT INTO signal_evaluation (instrument_id, trade_date, ruleset_version, status, status_detail, outcome, gates,
-                gates_passed, first_blocking_gate, role, close, atr14, rvol, zone_bottom, stop, stop_distance,
-                input_fingerprint, detail, job_run_id, evaluated_at, rehab_fetched_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, now(), ?)
-        ON CONFLICT (instrument_id, trade_date, ruleset_version) DO UPDATE SET
-            status = EXCLUDED.status, status_detail = EXCLUDED.status_detail, outcome = EXCLUDED.outcome,
-            gates = EXCLUDED.gates, gates_passed = EXCLUDED.gates_passed, first_blocking_gate = EXCLUDED.first_blocking_gate,
-            role = EXCLUDED.role, close = EXCLUDED.close, atr14 = EXCLUDED.atr14, rvol = EXCLUDED.rvol,
-            zone_bottom = EXCLUDED.zone_bottom, stop = EXCLUDED.stop, stop_distance = EXCLUDED.stop_distance,
-            input_fingerprint = EXCLUDED.input_fingerprint, detail = EXCLUDED.detail, job_run_id = EXCLUDED.job_run_id,
-            evaluated_at = now(), rehab_fetched_at = EXCLUDED.rehab_fetched_at
-        WHERE NOT (signal_evaluation.status = 'EVALUATED' AND EXCLUDED.status = 'SKIPPED_REHAB_NOT_READY')\
-        """,
+                INSERT INTO signal_evaluation (instrument_id, trade_date, ruleset_version, status, status_detail, outcome, gates,
+                        gates_passed, first_blocking_gate, role, close, atr14, rvol, zone_bottom, stop, stop_distance,
+                        input_fingerprint, detail, job_run_id, evaluated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, now())
+                ON CONFLICT (instrument_id, trade_date, ruleset_version) DO UPDATE SET
+                    status = EXCLUDED.status, status_detail = EXCLUDED.status_detail, outcome = EXCLUDED.outcome,
+                    gates = EXCLUDED.gates, gates_passed = EXCLUDED.gates_passed, first_blocking_gate = EXCLUDED.first_blocking_gate,
+                    role = EXCLUDED.role, close = EXCLUDED.close, atr14 = EXCLUDED.atr14, rvol = EXCLUDED.rvol,
+                    zone_bottom = EXCLUDED.zone_bottom, stop = EXCLUDED.stop, stop_distance = EXCLUDED.stop_distance,
+                    input_fingerprint = EXCLUDED.input_fingerprint, detail = EXCLUDED.detail, job_run_id = EXCLUDED.job_run_id,
+                    evaluated_at = now()""",
         rows.stream()
             .map(
                 r ->
@@ -119,10 +114,7 @@ public class SignalEvaluationRepository {
                       r.stopDistance(),
                       r.inputFingerprint(),
                       r.detail(),
-                      r.jobRunId(),
-                      r.rehabFetchedAt() == null
-                          ? null
-                          : java.sql.Timestamp.from(r.rehabFetchedAt())
+                      r.jobRunId()
                     })
             .toList());
   }
@@ -165,8 +157,8 @@ public class SignalEvaluationRepository {
       long instrumentId, LocalDate from, LocalDate to, String version) {
     return jdbc.query(
         SELECT_LIGHT
-            + " WHERE e.instrument_id = ? AND e.trade_date BETWEEN ? AND ? AND e.ruleset_version ="
-            + " ? ORDER BY e.trade_date DESC",
+            + " WHERE e.instrument_id = ? AND e.trade_date BETWEEN ? AND ? AND e.ruleset_version = ?"
+            + " ORDER BY e.trade_date DESC",
         MAPPER,
         instrumentId,
         Date.valueOf(from),
@@ -175,25 +167,19 @@ public class SignalEvaluationRepository {
   }
 
   /**
-   * IDs of instruments judged stale that day which now do have that day's bar (for the catch-up
+   * Number of instruments judged stale that day which now do have that day's bar (for the catch-up
    * check).
    */
-  public java.util.Set<Long> staleButNowHasBar(LocalDate date, String version) {
-    return java.util.Set.copyOf(
-        jdbc.queryForList(
+  public long staleButNowHasBar(LocalDate date, String version) {
+    Long n =
+        jdbc.queryForObject(
             """
-            SELECT e.instrument_id FROM signal_evaluation e
-            WHERE e.trade_date = ? AND e.ruleset_version = ? AND e.status = 'SKIPPED_STALE_DATA'
-              AND EXISTS (SELECT 1 FROM daily_bar b WHERE b.instrument_id = e.instrument_id AND b.trade_date = e.trade_date)\
-            """,
+                SELECT count(*) FROM signal_evaluation e
+                WHERE e.trade_date = ? AND e.ruleset_version = ? AND e.status = 'SKIPPED_STALE_DATA'
+                  AND EXISTS (SELECT 1 FROM daily_bar b WHERE b.instrument_id = e.instrument_id AND b.trade_date = e.trade_date)""",
             Long.class,
             Date.valueOf(date),
-            version));
-  }
-
-  public java.time.Instant evidenceBoundary() {
-    return jdbc.queryForObject(
-            "SELECT effective_at FROM rehab_evidence_boundary", java.sql.Timestamp.class)
-        .toInstant();
+            version);
+    return n == null ? 0 : n;
   }
 }

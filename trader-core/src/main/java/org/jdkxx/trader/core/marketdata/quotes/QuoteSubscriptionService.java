@@ -367,9 +367,10 @@ public class QuoteSubscriptionService
     if (broker != Broker.FUTU) {
       return;
     }
-    // Only the memory cache is touched here. Reconciliation can block on the broker and must run on
-    // the worker.
-    cache.connected();
+    // The cache is a ConcurrentHashMap: clearing it needs no monitor. Everything that does is
+    // handed to our own thread, so the 2-thread futu-scheduler is never blocked for tens of seconds
+    // (heartbeats that cannot be scheduled get the connection judged dead).
+    cache.clear();
     worker.execute(
         () -> {
           boolean wanted;
@@ -398,7 +399,6 @@ public class QuoteSubscriptionService
     if (broker != Broker.FUTU) {
       return;
     }
-    cache.disconnected();
     // Not on the listener thread: the monitor may be held by a reconciliation or a pause (see
     // worker)
     worker.execute(

@@ -23,7 +23,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.jdkxx.trader.core.marketdata.audit.BarAuditService;
-import org.jdkxx.trader.core.marketdata.bars.RehabReadiness;
 import org.jdkxx.trader.core.marketdata.jobs.JobContext;
 import org.jdkxx.trader.domain.DailyBar;
 import org.jdkxx.trader.domain.Instrument;
@@ -35,6 +34,7 @@ import org.jdkxx.trader.domain.selection.sim.SimLedger;
 import org.jdkxx.trader.domain.selection.sim.SimPath;
 import org.jdkxx.trader.domain.selection.sim.SimRules;
 import org.jdkxx.trader.domain.selection.sim.SimSetup;
+import org.jdkxx.trader.domain.signal.SentinelEvaluation;
 import org.jdkxx.trader.domain.signal.SignalBar;
 import org.jdkxx.trader.domain.signal.SignalInputs;
 import org.jdkxx.trader.domain.signal.SignalTrades;
@@ -99,7 +99,6 @@ public class SelectionSimService {
   private final InstrumentRepository instruments;
   private final DailyBarRepository bars;
   private final RehabFactorRepository rehabs;
-  private final RehabReadiness readiness;
   private final TradingDayRepository days;
   private final Supplier<LocalDate> settledCutoff;
   private final com.fasterxml.jackson.databind.ObjectMapper json;
@@ -118,8 +117,7 @@ public class SelectionSimService {
       Supplier<LocalDate> settledCutoff,
       com.fasterxml.jackson.databind.ObjectMapper json,
       Clock clock,
-      ZoneId zone,
-      RehabReadiness readiness) {
+      ZoneId zone) {
     this.sim = sim;
     this.scores = scores;
     this.targets = targets;
@@ -127,7 +125,6 @@ public class SelectionSimService {
     this.bars = bars;
     this.rehabs = rehabs;
     this.days = days;
-    this.readiness = readiness;
     this.settledCutoff = settledCutoff;
     this.json = json;
     this.clock = clock;
@@ -196,91 +193,74 @@ public class SelectionSimService {
       LocalDate plannedEntryDate,
       double estimatedNotional,
       int estimatedShares,
-      double cashNow,
-      boolean rehabReady,
-      Instant rehabFetchedAt,
-      String setupFingerprint) {}
+      double cashNow) {}
 
   public Preview preview(String symbol) {
-    return sim.setupSnapshot(
-        () -> {
-          Eligible e = eligible(symbol, false);
-          LocalDate planned = nextOpenDate(Instant.now(clock));
-          Cash c = cashNow();
-          double notional = Math.min((c.initial() + c.realized()) / rules.slots(), c.cash());
-          return new Preview(
-              e.row().symbol(),
-              e.rank(),
-              e.scoreDate(),
-              e.score().rating(),
-              e.score().composite(),
-              e.setup(),
-              planned,
-              round2(notional),
-              SimLedger.shares(
-                  c.initial() + c.realized(), rules.slots(), c.cash(), e.setup().close()),
-              round2(c.cash()),
-              true,
-              e.fetched(),
-              fingerprint(e, planned));
-        });
+    Eligible e = eligible(symbol);
+    LocalDate planned = nextOpenDate(Instant.now(clock));
+    Cash c = cashNow();
+    double notional = Math.min((c.initial() + c.realized()) / rules.slots(), c.cash());
+    return new Preview(
+        e.row().symbol(),
+        e.rank(),
+        e.scoreDate(),
+        e.score().rating(),
+        e.score().composite(),
+        e.setup(),
+        planned,
+        round2(notional),
+        SimLedger.shares(c.initial() + c.realized(), rules.slots(), c.cash(), e.setup().close()),
+        round2(c.cash()));
   }
 
-  public SimTradeRow add(String symbol, String confirmed) {
+  public SimTradeRow add(String symbol) {
     return locked(
-        () ->
-            sim.setupSnapshot(
-                () -> {
-                  Eligible e = eligible(symbol, true);
-                  Instant now = Instant.now(clock);
-                  LocalDate planned = nextOpenDate(now);
-                  SimSetup s = e.setup();
-                  String setupFingerprint = fingerprint(e, planned);
-                  if (!setupFingerprint.equals(confirmed))
-                    throw new IllegalStateException("交易参数已变化或未确认，请重新预览并确认");
-                  SimTradeRow row =
-                      SimTradeRow.pending(
-                          rules.version(),
-                          e.row().id(),
-                          SelectionModel.VERSION,
-                          e.scoreDate(),
-                          e.rank(),
-                          e.score().rating(),
-                          e.score().composite(),
-                          now,
-                          d6(s.close()),
-                          d6(s.atr()),
-                          d6(s.formulaStop()),
-                          d6(s.stop()),
-                          s.leg().name(),
-                          s.resistance() == null ? null : d6(s.resistance()),
-                          planned,
-                          e.fetched(),
-                          setupFingerprint);
-                  long id = sim.insert(row);
-                  sim.event(
-                      id,
-                      "ADDED",
-                      e.row().symbol()
-                          + " 评分日 "
-                          + e.scoreDate()
-                          + " 第 "
-                          + e.rank()
-                          + " 名（"
-                          + e.score().rating()
-                          + "，合成分 "
-                          + e.score().composite()
-                          + "）；止损 "
-                          + fmt(s.stop())
-                          + "（"
-                          + legText(s)
-                          + "），压力区底 "
-                          + (s.resistance() == null ? "无" : fmt(s.resistance()))
-                          + "；最早入场日 "
-                          + planned
-                          + " 开盘");
-                  return sim.find(id).orElseThrow();
-                }));
+        () -> {
+          Eligible e = eligible(symbol);
+          Instant now = Instant.now(clock);
+          LocalDate planned = nextOpenDate(now);
+          SimSetup s = e.setup();
+          SimTradeRow row =
+              SimTradeRow.pending(
+                  rules.version(),
+                  e.row().id(),
+                  SelectionModel.VERSION,
+                  e.scoreDate(),
+                  e.rank(),
+                  e.score().rating(),
+                  e.score().composite(),
+                  now,
+                  d6(s.close()),
+                  d6(s.atr()),
+                  d6(s.formulaStop()),
+                  d6(s.stop()),
+                  s.leg().name(),
+                  s.resistance() == null ? null : d6(s.resistance()),
+                  planned);
+          long id = sim.insert(row);
+          sim.event(
+              id,
+              "ADDED",
+              e.row().symbol()
+                  + " 评分日 "
+                  + e.scoreDate()
+                  + " 第 "
+                  + e.rank()
+                  + " 名（"
+                  + e.score().rating()
+                  + "，合成分 "
+                  + e.score().composite()
+                  + "）；止损 "
+                  + fmt(s.stop())
+                  + "（"
+                  + legText(s)
+                  + "），压力区底 "
+                  + (s.resistance() == null ? "无" : fmt(s.resistance()))
+                  + "；最早入场日 "
+                  + planned
+                  + " 开盘");
+          return sim.find(id).orElseThrow();
+        });
   }
 
   /**
@@ -377,9 +357,7 @@ public class SelectionSimService {
                   t.shadowLastClose(),
                   t.cancelReason(),
                   t.updatedThrough(),
-                  t.updatedAt(),
-                  t.setupRehabFetchedAt(),
-                  t.setupFingerprint());
+                  t.updatedAt());
           sim.update(r);
           sim.event(
               id,
@@ -399,35 +377,9 @@ public class SelectionSimService {
       int rank,
       LocalDate scoreDate,
       SelectionScoreRepository.ScoreView score,
-      SimSetup setup,
-      Instant fetched,
-      String inputs) {}
+      SimSetup setup) {}
 
-  private String fingerprint(Eligible e, LocalDate planned) {
-    String fields =
-        String.join(
-            "|",
-            Long.toString(e.row().id()),
-            SelectionModel.VERSION,
-            rules.version(),
-            e.scoreDate().toString(),
-            Integer.toString(e.rank()),
-            e.score().rating(),
-            e.score().composite().stripTrailingZeros().toPlainString(),
-            e.inputs(),
-            e.setup().toString(),
-            planned.toString());
-    try {
-      return java.util.HexFormat.of()
-          .formatHex(
-              java.security.MessageDigest.getInstance("SHA-256")
-                  .digest(fields.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-    } catch (java.security.NoSuchAlgorithmException impossible) {
-      throw new IllegalStateException(impossible);
-    }
-  }
-
-  private Eligible eligible(String symbol, boolean submitting) {
+  private Eligible eligible(String symbol) {
     String sym = symbol == null ? "" : symbol.trim().toUpperCase(java.util.Locale.ROOT);
     LocalDate d =
         scores
@@ -454,52 +406,20 @@ public class SelectionSimService {
     if (active >= rules.slots()) {
       throw new IllegalStateException("模拟池已满：进行中 " + active + " 笔（上限 " + rules.slots() + "）");
     }
-    if (row.delisted() || !"RESOLVED".equals(row.resolveStatus()))
-      throw new IllegalStateException("标的已退市或未解析");
-    if (d.isAfter(settledCutoff.get()) || !days.isTradingDay(Market.US, d))
-      throw new IllegalStateException("评分日未落定或交易日历不完整");
-    if (submitting) {
-      try {
-        sim.lockSetup(row.id());
-      } catch (org.springframework.dao.ConcurrencyFailureException conflict) {
-        throw new IllegalStateException("复权数据正在更新，请重新预览", conflict);
-      }
-    }
-    var problems = readiness.issues(Map.of(row.id(), d), d);
-    if (!problems.isEmpty())
-      throw new IllegalStateException("暂时无法加入模拟交易，" + problems.get(row.id()).detail());
-    var fetched = rehabs.fetchedAt(List.of(row.id())).get(row.id());
-    if (fetched == null
-        || !fetched.isAfter(
-            d.atTime(org.jdkxx.trader.core.marketdata.SnapshotWindow.OPENS)
-                .atZone(zone)
-                .toInstant())) throw new IllegalStateException("评分日复权未就绪，请稍后重新预览");
-    LocalDate scoreDate = d;
+    return new Eligible(row, rank, d, score, setup(row, d));
+  }
+
+  /**
+   * Stop and resistance zone on the score date: reuses gate 4 of the entry signal and its exit plan
+   * (same data-layer checks and the same structural price basis).
+   */
+  SimSetup setup(InstrumentRow row, LocalDate scoreDate) {
     LocalDate from = scoreDate.minusDays(rules.sentinel().windowCalendarDays());
     List<DailyBar> raw = bars.find(row.instrument(), row.id(), from, scoreDate);
     List<RehabFactor> factors = rehabs.find(row.instrument(), row.id());
     Set<LocalDate> calendar = new HashSet<>(days.between(Market.US, from, scoreDate));
-    if (raw.stream()
-        .noneMatch(
-            b ->
-                b.tradeDate().equals(d)
-                    && !b.blank()
-                    && b.volume() > 0
-                    && b.close() != null
-                    && b.close().signum() > 0)) throw new IllegalStateException("评分日无有效成交日线");
-    var input = SignalInputs.prepare(raw, factors, calendar, scoreDate, rules.sentinel());
-    var e =
-        input.skipped() != null
-            ? input.skipped()
-            : org.jdkxx.trader.domain.signal.SentinelEvaluator.evaluate(
-                input.bars(), scoreDate, rules.sentinel());
-    var setup = SimSetup.from(e, rules);
-    if (!(setup.atr() > 0
-        && Double.isFinite(setup.atr())
-        && setup.stop() > 0
-        && setup.stop() < setup.close()
-        && Double.isFinite(setup.close()))) throw new IllegalStateException("评分日止损或 ATR 无效");
-    return new Eligible(row, rank, d, score, setup, fetched, input.fingerprint());
+    SentinelEvaluation e = SignalInputs.judge(raw, factors, calendar, scoreDate, rules.sentinel());
+    return SimSetup.from(e, rules);
   }
 
   private List<SelectionScoreRepository.ScoreView> topOf(LocalDate d) {
@@ -538,7 +458,9 @@ public class SelectionSimService {
    * #due}).
    */
   public boolean stale(LocalDate through) {
-    return !pendingCalculation(through).isEmpty();
+    return sim.unfinished().stream()
+        .filter(t -> due(t, through))
+        .anyMatch(t -> t.updatedThrough() == null || t.updatedThrough().isBefore(through));
   }
 
   /**
@@ -563,71 +485,16 @@ public class SelectionSimService {
     return locked(() -> doUpdate(through, ctx));
   }
 
-  String repair(LocalDate through, JobContext ctx) {
-    if (through.isAfter(settledCutoff.get())) throw new IllegalArgumentException("模拟结算日尚未落定");
-    return locked(
-        () -> {
-          var due = pendingCalculation(through);
-          if (due.isEmpty()) return "模拟已齐";
-          if (due.stream().noneMatch(SimTradeRow::active))
-            return "仅独立影子" + updateShadows(through, ctx, due);
-          return doUpdate(through, ctx);
-        });
-  }
-
-  private List<SimTradeRow> pendingCalculation(LocalDate through) {
-    return sim.unfinished().stream()
-        .filter(t -> !t.scoreDate().isAfter(through) && due(t, through))
-        .filter(t -> t.updatedThrough() == null || t.updatedThrough().isBefore(through))
-        .toList();
-  }
-
-  private Map<Long, RehabReadiness.Issue> issues(List<SimTradeRow> trades, LocalDate through) {
-    Map<Long, LocalDate> starts = new LinkedHashMap<>();
-    for (var t : trades) {
-      starts.merge(t.instrumentId(), t.scoreDate(), (a, b) -> a.isBefore(b) ? a : b);
-    }
-    return readiness.issues(starts, through);
-  }
-
-  Map<Long, RehabReadiness.Issue> issues(LocalDate through) {
-    return issues(pendingCalculation(through), through);
-  }
-
   private String doUpdate(LocalDate through, JobContext ctx) {
-    if (through.isAfter(settledCutoff.get())) throw new IllegalArgumentException("模拟结算日尚未落定");
-    var due = pendingCalculation(through);
-    var actual = due.stream().filter(SimTradeRow::active).toList();
-    var shadows = due.stream().filter(t -> !t.active()).toList();
-    String result;
-    try {
-      result = updateAccount(through, ctx, actual);
-    } catch (RuntimeException e) {
-      ctx.partial("模拟账户写入或计算失败 " + e.getClass().getSimpleName());
-      log.warn("模拟账户失败", e);
-      result = "模拟账户未完成";
-    }
-    if (shadows.isEmpty()) return result;
-    if (ctx.cancelled()) {
-      ctx.partial("独立影子未执行");
-      return result;
-    }
-    return result + updateShadows(through, ctx, shadows);
-  }
-
-  private String updateAccount(LocalDate through, JobContext ctx, List<SimTradeRow> todo) {
     double initial = sim.account().initialCapital().doubleValue();
-    var blocked = issues(todo, through);
-    if (!blocked.isEmpty()) {
-      String reason =
-          "模拟账户暂停结算至 "
-              + through
-              + "，复权或日线未就绪："
-              + blocked.values().stream().map(RehabReadiness.Issue::detail).limit(10).toList();
-      ctx.partial(reason);
-      return reason;
-    }
-    var batch = new SelectionSimRepository.Settlement();
+    // Cash is never stored: it is derived from every fill (SimLedger). Seed the fill set with what
+    // is in the database, then overwrite each trade's entry as it is recomputed below, so later
+    // pending entries see the freed-up cash.
+    List<SimTradeRow> todo =
+        sim.unfinished().stream()
+            .filter(t -> t.updatedThrough() == null || t.updatedThrough().isBefore(through))
+            .filter(t -> !t.scoreDate().isAfter(through))
+            .toList();
     Map<Long, SimLedger.Fill> fills = new LinkedHashMap<>();
     sim.filled().forEach(t -> fills.put(t.id(), fill(t)));
     Spy spy = spy(through);
@@ -642,10 +509,6 @@ public class SelectionSimService {
         new ArrayList<>(todo.stream().filter(t -> !"PENDING_ENTRY".equals(t.status())).toList());
     ordered.addAll(todo.stream().filter(t -> "PENDING_ENTRY".equals(t.status())).toList());
     for (SimTradeRow t : ordered) {
-      if (ctx.cancelled()) {
-        ctx.partial("模拟账户结算取消");
-        return "模拟账户未写入";
-      }
       ctx.progress("模拟交易重算 " + t.symbol());
       try {
         List<SignalBar> series = series(t, through);
@@ -672,12 +535,12 @@ public class SelectionSimService {
         Integer shares = t.shares();
         if ("PENDING_ENTRY".equals(t.status())) {
           if (actual.state() == SimPath.State.PENDING) {
-            batch.update(through(t, through));
+            sim.update(through(t, through));
             continue;
           }
           if (actual.state() == SimPath.State.CANCELLED) {
-            batch.update(through(with(t, "CANCELLED", actual.cancelReason()), through));
-            batch.event(
+            sim.update(through(with(t, "CANCELLED", actual.cancelReason()), through));
+            sim.event(
                 t.id(),
                 "CANCELLED",
                 t.symbol() + " " + actual.entryDate() + " " + actual.cancelReason());
@@ -694,12 +557,12 @@ public class SelectionSimService {
           shares = SimLedger.shares(capital, rules.slots(), cash, actual.entry());
           if (shares <= 0) {
             String why = e + " 开盘可用现金 " + fmt2(cash) + " 不够买 1 股（" + fmt(actual.entry()) + "）";
-            batch.update(through(with(t, "CANCELLED", why), through));
-            batch.event(t.id(), "CANCELLED", t.symbol() + " " + why);
+            sim.update(through(with(t, "CANCELLED", why), through));
+            sim.event(t.id(), "CANCELLED", t.symbol() + " " + why);
             cancelled++;
             continue;
           }
-          batch.event(
+          sim.event(
               t.id(),
               "FILLED",
               t.symbol()
@@ -733,7 +596,7 @@ public class SelectionSimService {
         }
         SimTradeRow next = build(t, actual, shadow, shares, spy, through);
         if (next.targetHitDate() != null && t.targetHitDate() == null) {
-          batch.event(
+          sim.event(
               t.id(),
               "TARGET_HIT",
               t.symbol()
@@ -748,7 +611,7 @@ public class SelectionSimService {
                   + "），可手动平仓");
         }
         if ("CLOSED".equals(next.status()) && !"CLOSED".equals(t.status())) {
-          batch.event(
+          sim.event(
               t.id(),
               "CLOSED",
               t.symbol()
@@ -767,7 +630,7 @@ public class SelectionSimService {
                   + "R）");
           closed++;
         }
-        batch.update(next);
+        sim.update(next);
         fills.put(t.id(), fill(next));
         closes.put(t.id(), actual.closes());
       } catch (RuntimeException ex) {
@@ -776,24 +639,7 @@ public class SelectionSimService {
         ctx.partial("#" + t.id() + " " + t.symbol() + " 重算失败：" + ex.getMessage());
       }
     }
-    if (failed > 0) return "模拟账户未写入，重算失败 " + failed + " 笔";
-    if (ctx.cancelled()) {
-      ctx.partial("模拟账户结算取消");
-      return "模拟账户未写入";
-    }
-    List<SelectionSimRepository.EquityRow> equity;
-    try {
-      equity = computeEquity(through, fills, closes, initial);
-    } catch (RuntimeException ex) {
-      ctx.partial("逐日权益计算失败：" + ex.getMessage());
-      return "模拟账户未写入，无法完整重建逐日权益";
-    }
-    if (ctx.cancelled()) {
-      ctx.partial("模拟账户结算取消");
-      return "模拟账户未写入";
-    }
-    sim.settle(batch, equity);
-    int equityDays = equity.size();
+    int equityDays = writeEquity(through, fills, closes, initial);
     return "模拟交易算到 "
         + through
         + "：重算 "
@@ -804,52 +650,10 @@ public class SelectionSimService {
         + closed
         + "、取消 "
         + cancelled
+        + (failed > 0 ? "、失败 " + failed : "")
         + "；逐日权益写 "
         + equityDays
         + " 天";
-  }
-
-  private String updateShadows(LocalDate through, JobContext ctx, List<SimTradeRow> shadows) {
-    int failed = 0;
-    Spy spy = spy(through);
-    var shadowIssues = issues(shadows, through);
-    int delayedShadows = 0;
-    for (var t : shadows) {
-      if (ctx.cancelled()) {
-        ctx.partial("独立影子计算取消或超时");
-        break;
-      }
-      var issue = shadowIssues.get(t.instrumentId());
-      if (issue != null) {
-        delayedShadows++;
-        log.warn("影子交易 #{} 暂停：{}", t.id(), issue.detail());
-        continue;
-      }
-      try {
-        List<SignalBar> series = series(t, through);
-        var shadow =
-            SimPath.walk(
-                series,
-                t.scoreDate(),
-                t.plannedEntryDate(),
-                t.stop().doubleValue(),
-                t.resistance() == null ? null : t.resistance().doubleValue(),
-                null,
-                rules);
-        if (shadow.entry() == null
-            || shadow.state() == SimPath.State.CANCELLED
-            || !t.entryDate().equals(shadow.entryDate())
-            || t.entryPrice().compareTo(d6(shadow.entry())) != 0) {
-          throw new IllegalStateException("影子入场数据已变化");
-        }
-        sim.updateShadow(build(t, shadow, shadow, t.shares(), spy, through));
-      } catch (RuntimeException ex) {
-        log.warn("影子交易 #{} 重算失败：{}", t.id(), ex.toString());
-        failed++;
-      }
-    }
-    if (failed > 0) ctx.partial("独立影子失败 " + failed + " 笔");
-    return "、独立影子等待或失败 " + (delayedShadows + failed);
   }
 
   /**
@@ -948,22 +752,20 @@ public class SelectionSimService {
         d6(s.lastClose()),
         null,
         through,
-        t.updatedAt(),
-        t.setupRehabFetchedAt(),
-        t.setupFingerprint());
+        t.updatedAt());
   }
 
   /**
    * Fills in daily equity: from the day after the last row written (or the first entry date if
    * none) up to through.
    */
-  private List<SelectionSimRepository.EquityRow> computeEquity(
+  private int writeEquity(
       LocalDate through,
       Map<Long, SimLedger.Fill> fills,
       Map<Long, NavigableMap<LocalDate, Double>> closes,
       double initial) {
     if (fills.isEmpty()) {
-      return List.of();
+      return 0;
     }
     LocalDate first =
         fills.values().stream()
@@ -988,20 +790,15 @@ public class SelectionSimService {
     }
     List<LocalDate> span = days.between(Market.US, from, through);
     if (span.isEmpty()) {
-      return List.of();
+      return 0;
     }
     // Closed trades not recomputed this time (holding period overlapping the range) also need their
     // daily closes
     for (SimLedger.Fill f : fills.values()) {
-      // At the exit close the recorded proceeds already replace the position. An
-      // independent shadow cannot make that day's cash depend on another price lookup.
-      LocalDate firstHeld =
-          f.entryDate().isAfter(span.getFirst()) ? f.entryDate() : span.getFirst();
       boolean overlaps =
-          !firstHeld.isAfter(through) && (f.exitDate() == null || f.exitDate().isAfter(firstHeld));
+          !f.entryDate().isAfter(through) && (f.exitDate() == null || !f.exitDate().isBefore(from));
       if (overlaps && !closes.containsKey(f.id())) {
-        SimTradeRow historical = sim.find(f.id()).orElseThrow();
-        closes.put(f.id(), closesOf(historical, through));
+        sim.find(f.id()).ifPresent(t -> closes.put(f.id(), closesOf(t, through)));
       }
     }
     List<SelectionSimRepository.EquityRow> rows = new ArrayList<>();
@@ -1011,7 +808,8 @@ public class SelectionSimService {
           new SelectionSimRepository.EquityRow(
               d, d2(e.cash()), d2(e.positions()), d2(e.total()), e.open()));
     }
-    return rows;
+    sim.upsertEquity(rows);
+    return rows.size();
   }
 
   private NavigableMap<LocalDate, Double> closesOf(SimTradeRow t, LocalDate through) {
@@ -1364,9 +1162,6 @@ public class SelectionSimService {
             return end + " 的周报已存在，未覆盖（要重新生成用 force=true）";
           }
           doUpdate(cutoff, ctx);
-          if (pendingCalculation(end).stream().anyMatch(SimTradeRow::active)) {
-            return end + " 模拟账户尚未完成结算，不出周报";
-          }
           WeeklyReport r = buildWeekly(week.getFirst(), end);
           if (r == null) {
             return end + " 之前还没有任何入场，不出周报";
@@ -1626,8 +1421,7 @@ public class SelectionSimService {
    * item.
    */
   public List<BarAuditService.Check> auditChecks(LocalDate d) {
-    List<SimTradeRow> allTrades = sim.list(null);
-    List<SimTradeRow> active = allTrades.stream().filter(SimTradeRow::active).toList();
+    List<SimTradeRow> active = sim.list(null).stream().filter(SimTradeRow::active).toList();
     List<SimTradeRow> dueOnD =
         active.stream().filter(t -> !t.scoreDate().isAfter(d)).filter(t -> due(t, d)).toList();
     List<String> behind =
@@ -1658,53 +1452,6 @@ public class SelectionSimService {
                     : behind.size() + " 笔没有算到 " + d + waiting,
             behind.size(),
             behind));
-    var boundary = sim.evidenceBoundary();
-    var bad =
-        allTrades.stream()
-            .filter(
-                t ->
-                    !t.scoreDate().isAfter(d)
-                        && boundary != null
-                        && !t.requestedAt().isBefore(boundary))
-            .filter(
-                t ->
-                    t.setupFingerprint() == null
-                        || t.setupRehabFetchedAt() == null
-                        || !t.setupRehabFetchedAt()
-                            .isAfter(
-                                t.scoreDate()
-                                    .atTime(org.jdkxx.trader.core.marketdata.SnapshotWindow.OPENS)
-                                    .atZone(zone)
-                                    .toInstant())
-                        || t.setupRehabFetchedAt().isAfter(t.requestedAt()))
-            .map(t -> t.symbol() + " #" + t.id())
-            .toList();
-    out.add(
-        new BarAuditService.Check(
-            "simSetupEvidence",
-            bad.isEmpty(),
-            true,
-            "建仓证据异常 " + bad.size() + " 笔",
-            bad.size(),
-            bad.stream().limit(20).toList()));
-    var pending = pendingCalculation(d);
-    out.add(
-        RehabReadiness.check(
-            "simRehabReady",
-            true,
-            issues(pending.stream().filter(SimTradeRow::active).toList(), d)));
-    var shadows = pending.stream().filter(t -> !t.active()).toList();
-    out.add(RehabReadiness.check("shadowRehabReady", false, issues(shadows, d)));
-    if (!shadows.isEmpty()) {
-      out.add(
-          new BarAuditService.Check(
-              "shadowUpdated",
-              false,
-              false,
-              shadows.size() + " 笔独立影子尚未结算",
-              shadows.size(),
-              shadows.stream().map(t -> t.symbol() + " #" + t.id()).limit(20).toList()));
-    }
     List<String> alerts =
         active.stream()
             .filter(
@@ -1818,9 +1565,7 @@ public class SelectionSimService {
         t.shadowLastClose(),
         cancelReason,
         t.updatedThrough(),
-        t.updatedAt(),
-        t.setupRehabFetchedAt(),
-        t.setupFingerprint());
+        t.updatedAt());
   }
 
   private static SimTradeRow through(SimTradeRow t, LocalDate through) {
@@ -1880,9 +1625,7 @@ public class SelectionSimService {
         t.shadowLastClose(),
         t.cancelReason(),
         through,
-        t.updatedAt(),
-        t.setupRehabFetchedAt(),
-        t.setupFingerprint());
+        t.updatedAt());
   }
 
   private static int count(List<SimTradeRow> all, String status) {

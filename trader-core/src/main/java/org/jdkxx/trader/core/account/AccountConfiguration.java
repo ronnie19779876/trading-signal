@@ -103,21 +103,13 @@ public class AccountConfiguration {
    */
   @Bean(destroyMethod = "close")
   public LiveAccountService liveAccountService(
-      AccountProperties props,
-      Environment env,
-      GatewayRegistry gateways,
-      LiveAccountGateway live,
-      org.jdkxx.trader.gateway.PriceHistoryGateway history,
-      org.jdkxx.trader.core.marketdata.quotes.MarketSessionService sessions) {
+      AccountProperties props, Environment env, GatewayRegistry gateways, LiveAccountGateway live) {
     return new LiveAccountService(
         props,
         env.getProperty("trader.ibkr.account"),
         gateways.require(Broker.IBKR),
         live,
-        Clock.systemUTC(),
-        sessions::current,
-        sessions::at,
-        history);
+        Clock.systemUTC());
   }
 
   /** Holding risk panel (3.5.0, ARCHITECTURE §29): read-only, database only. */

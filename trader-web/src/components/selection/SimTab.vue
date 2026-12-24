@@ -185,7 +185,7 @@ const collapse = ref<string[]>([])
               <td class="wrap">{{ stateText(t) }}
                 <el-tag v-if="t.targetHitDate && !t.closeRequestedAt" size="small" type="warning" effect="dark">可止盈 · {{ t.targetHitDate }}</el-tag>
               </td>
-              <td class="num">{{ t.scoreDate }} · #{{ t.scoreRank }}<span class="muted sub" :title="t.setupFingerprint ?? ''">{{ t.setupRehabFetchedAt ? '复权 ' + fmtEt(t.setupRehabFetchedAt) : '无复权记录' }}</span></td>
+              <td class="num">{{ t.scoreDate }} · #{{ t.scoreRank }}</td>
               <td class="num">{{ t.entryDate ? `${t.entryDate} · ${n4(t.entryPrice)}` : '—' }}</td>
               <td class="r num">{{ t.shares ?? '—' }}</td>
               <td class="r num">

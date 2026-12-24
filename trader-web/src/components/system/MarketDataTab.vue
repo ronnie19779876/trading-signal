@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { SESSION_LABEL } from '../../composables/useMarketClock'
-import { qualityLabel } from '../../api/quotes'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAutoRefresh } from '../../composables/useAutoRefresh'
@@ -46,42 +44,23 @@ const quoteList = computed(() => [...quotes.value.values()].sort((a, b) => a.ins
 function openStream() {
   if (es) return
   sseState.value = 'connecting'
-  const stream = new EventSource(quoteStreamUrl)
-  es = stream
-  // Each new connection starts with a complete set, possibly empty. Only later frames are deltas.
-  function reset() {
-    if (es === stream) quotes.value = new Map()
-  }
-  stream.onopen = () => {
-    if (es !== stream) return
-    reset()
-    sseState.value = 'open'
-  }
-  stream.onerror = () => {
-    if (es !== stream) return
-    reset()
-    sseState.value = 'connecting'
-  }
-  stream.addEventListener('reset', reset)
-  stream.addEventListener('quotes', (e) => {
-    if (es !== stream) return
+  es = new EventSource(quoteStreamUrl)
+  es.onopen = () => (sseState.value = 'open')
+  es.onerror = () => (sseState.value = 'connecting')
+  es.addEventListener('quotes', (e) => {
     const list = JSON.parse((e as MessageEvent).data) as Quote[]
     const m = new Map(quotes.value)
     for (const q of list) m.set(q.instrument.symbol, q)
     quotes.value = m
   })
-  stream.addEventListener('status', (e) => {
-    if (es !== stream) return
+  es.addEventListener('status', (e) => {
     quoteStatus.value = JSON.parse((e as MessageEvent).data) as QuoteStatus
-    if (!quoteStatus.value.cached) reset()
   })
 }
 
 function closeStream() {
-  const stream = es
+  es?.close()
   es = null
-  stream?.close()
-  quotes.value = new Map()
   sseState.value = 'closed'
 }
 
@@ -187,7 +166,7 @@ function chgClass(v: number | null): string {
   return v == null ? '' : v > 0 ? 'up' : v < 0 ? 'down' : ''
 }
 
-
+const SESSION_LABEL: Record<string, string> = { RTH: '盘中', PRE: '盘前', AFTER: '盘后', OVERNIGHT: '夜盘', CLOSED: '休市' }
 const ROLE_LABEL: Record<string, string> = { POOL: '池', HOLDING: '持仓', BENCHMARK: '基准' }
 </script>
 
@@ -229,17 +208,14 @@ const ROLE_LABEL: Record<string, string> = { POOL: '池', HOLDING: '持仓', BEN
       <el-table :data="quoteList" size="small" max-height="360" empty-text="没有报价：先「订阅池与持仓」（需富途已连接）" @row-click="(row: Quote) => selectSymbol(row.instrument.symbol)">
         <el-table-column label="代码" width="90"><template #default="{ row }: { row: Quote }"><b>{{ row.instrument.symbol }}</b></template></el-table-column>
         <el-table-column label="时段" width="90"><template #default="{ row }: { row: Quote }"><el-tag size="small" :type="sessionTag(row.session)">{{ SESSION_LABEL[row.session] ?? row.session }}</el-tag></template></el-table-column>
-        <el-table-column label="富途状态" width="105"><template #default="{ row }: { row: Quote }"><span :title="`原始状态 ${row.marketState ?? '—'} · 交易日 ${row.sessionTradeDate ?? '—'} · 确认 ${timeEt(row.confirmedAt)}`">{{ qualityLabel[row.priceStatus] }}</span></template></el-table-column>
         <el-table-column label="有效价" width="100"><template #default="{ row }: { row: Quote }"><span :class="chgClass(row.change)">{{ num(row.price) }}</span></template></el-table-column>
         <el-table-column label="涨跌" width="90"><template #default="{ row }: { row: Quote }"><span :class="chgClass(row.change)">{{ num(row.change) }}</span></template></el-table-column>
         <el-table-column label="涨跌 %" width="90"><template #default="{ row }: { row: Quote }"><span :class="chgClass(row.changeRate)">{{ num(row.changeRate) }}</span></template></el-table-column>
         <el-table-column label="常规价" width="100"><template #default="{ row }: { row: Quote }">{{ num(row.rthPrice) }}</template></el-table-column>
-        <el-table-column label="参考价" width="110"><template #default="{ row }: { row: Quote }"><span :title="`实际涨跌基准，券商昨收 ${num(row.lastClose)}`">{{ num(row.referenceClose) }}</span></template></el-table-column>
+        <el-table-column label="参考价" width="110"><template #default="{ row }: { row: Quote }"><span :title="`涨跌基准；盘前盘后为上一个常规时段收盘，券商昨收 ${num(row.lastClose)}`">{{ num(row.referenceClose ?? row.lastClose) }}</span></template></el-table-column>
         <el-table-column label="盘前" width="130"><template #default="{ row }: { row: Quote }"><span v-if="row.preMarket && row.preMarket.price">{{ num(row.preMarket.price) }} <span :class="chgClass(row.preMarket.changeRate)">({{ num(row.preMarket.changeRate) }}%)</span></span><span v-else>—</span></template></el-table-column>
         <el-table-column label="盘后" width="130"><template #default="{ row }: { row: Quote }"><span v-if="row.afterMarket && row.afterMarket.price">{{ num(row.afterMarket.price) }} <span :class="chgClass(row.afterMarket.changeRate)">({{ num(row.afterMarket.changeRate) }}%)</span></span><span v-else>—</span></template></el-table-column>
-        <el-table-column label="夜盘原价" width="100"><template #default="{ row }: { row: Quote }">{{ num(row.overnight?.price || null) }}</template></el-table-column>
-        <el-table-column label="时段量" width="110"><template #default="{ row }: { row: Quote }">{{ row.sessionVolume?.toLocaleString() ?? '—' }}</template></el-table-column>
-        <el-table-column label="常规成交量" width="120"><template #default="{ row }: { row: Quote }">{{ row.volume.toLocaleString() }}</template></el-table-column>
+        <el-table-column label="成交量" width="120"><template #default="{ row }: { row: Quote }">{{ row.volume.toLocaleString() }}</template></el-table-column>
         <el-table-column label="收到" min-width="100"><template #default="{ row }: { row: Quote }">{{ timeEt(row.receivedAt) }}</template></el-table-column>
       </el-table>
     </el-card>

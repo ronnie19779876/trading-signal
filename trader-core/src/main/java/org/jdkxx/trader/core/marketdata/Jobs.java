@@ -10,8 +10,6 @@ public final class Jobs {
   public static final String UNIVERSE_REFRESH = "UNIVERSE_REFRESH";
   public static final String DEEP_BACKFILL = "DEEP_BACKFILL";
   public static final String DAILY_INCREMENT = "DAILY_INCREMENT";
-  public static final String REHAB_DAILY = "REHAB_DAILY";
-  public static final String BAR_REPAIR = "BAR_REPAIR";
   public static final String REHAB_REFRESH = "REHAB_REFRESH";
   public static final String CALENDAR_BACKFILL = "CALENDAR_BACKFILL";
   public static final String VALUATION_SNAPSHOT = "VALUATION_SNAPSHOT";
@@ -28,8 +26,6 @@ public final class Jobs {
 
   /** Phase 4: daily evaluation of the entry sentinel (signals, expiry and the paper ledger). */
   public static final String SIGNAL_EVALUATION = "SIGNAL_EVALUATION";
-
-  public static final String SIGNAL_LEDGER = "SIGNAL_LEDGER";
 
   private Jobs() {}
 }

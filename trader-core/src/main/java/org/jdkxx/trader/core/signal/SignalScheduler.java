@@ -19,8 +19,8 @@ import org.springframework.scheduling.annotation.Scheduled;
  * Scheduled signal evaluation (wired only on instances with schedule-enabled and
  * trader.signal.enabled). 18:10 US/Eastern evaluates today; 22:00 catch-up: rerun when today has no
  * evaluation, or when some instruments were judged stale-data but the database now has today's bar
- * (filled in by the 21:00 market data catch-up). A lagging ledger alone skips evaluation. Collision
- * retries and SKIPPED records reuse {@link ScheduledSubmitter}.
+ * (filled in by the 21:00 market data catch-up). Collision retries and SKIPPED records reuse {@link
+ * ScheduledSubmitter}.
  */
 public class SignalScheduler {
 
@@ -64,30 +64,23 @@ public class SignalScheduler {
   public void catchUp() {
     LocalDate today = LocalDate.now(clock.withZone(zone));
     String version = SentinelThresholds.V1.version();
-    boolean evaluate;
     try {
       if (!days.isTradingDay(Market.US, today)) {
         return;
       }
-      var rows = evaluations.on(today, version);
-      boolean missing = rows.isEmpty();
-      boolean refillable = !missing && !evaluations.staleButNowHasBar(today, version).isEmpty();
-      evaluate = missing || refillable || facade.needsRepair(today, rows);
-      if (!evaluate && !facade.ledgerStale(today)) {
+      boolean missing = evaluations.on(today, version).isEmpty();
+      long refillable = missing ? 0 : evaluations.staleButNowHasBar(today, version);
+      if (!missing && refillable == 0) {
         log.info("{} 信号评估齐了，无需补跑", today);
         return;
       }
-      log.warn("{} 补跑{}", today, evaluate ? "信号评估" : "纸面账本");
+      log.warn("{} 信号评估{}，补跑", today, missing ? "缺失" : "有 " + refillable + " 只当时数据过期、现已补齐");
     } catch (RuntimeException e) {
       log.error("信号补偿检查失败：{}", e.toString());
       return;
     }
-    submitter.submitWhile(
-        "信号补偿",
-        evaluate ? Jobs.SIGNAL_EVALUATION : Jobs.SIGNAL_LEDGER,
-        "CATCHUP",
-        () -> facade.catchUp(today, evaluate, clock.withZone(zone)),
-        () -> clock.instant().isBefore(today.atTime(22, 25).atZone(zone).toInstant()));
+    submitter.submit(
+        "补跑信号评估", Jobs.SIGNAL_EVALUATION, "CATCHUP", () -> facade.evaluate("CATCHUP", today));
   }
 
   @PreDestroy

@@ -583,7 +583,7 @@
                 "audit"
               ]
             },
-            "description": "paperBars 核对纸面交易日线。默认审最近一个应有收盘 K 的交易日：完整性（全量∪池∪持仓当天都有 K 线）、字段合理性、前收连续性（漏日）、复权因子新鲜度、同步错误、增量作业、网关。ok=true 才算过。"
+            "description": "默认审最近一个应有收盘 K 的交易日：完整性（全量∪池∪持仓当天都有 K 线）、字段合理性、前收连续性（漏日）、复权因子新鲜度、同步错误、增量作业、网关。ok=true 才算过。"
           },
           "event": [
             {
@@ -1550,7 +1550,7 @@
                     }
                   ]
                 },
-                "description": "all=false：池、持仓、基准、未结束纸面交易以及到期轮转标的；all=true：全量。限频 60/30s，不占历史额度。"
+                "description": "all=false：池/持仓 + 全量里 7 天以上未刷新的；all=true：全量 518 只。限频 60/30s，不占历史额度。"
               },
               "event": [
                 {
@@ -1590,7 +1590,7 @@
                     "increment"
                   ]
                 },
-                "description": "刷新交易日历 → 补缺口 → 刷新复权因子。活跃纸面交易含独立影子每日维护。定时实例默认另在 16:45、17:10 刷新普通池外复权。"
+                "description": "刷新交易日历 → 补缺口 → 刷新复权因子。"
               },
               "event": [
                 {
@@ -1653,48 +1653,6 @@
       "name": "实时报价（第 2 期·步骤 2）",
       "item": [
         {
-          "name": "美股交易时段",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Accept",
-                "value": "application/json"
-              },
-              {
-                "key": "X-Trader-Client",
-                "value": "postman"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/market/session",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "market",
-                "session"
-              ]
-            },
-            "description": "美东日历、交易日、交易所与券商计划窗口。具体报价可用性看 priceStatus。"
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
-                  "const body = pm.response.json();",
-                  "pm.test(\"美东交易日历\", () => { pm.expect(body.zone).to.eql(\"America/New_York\"); pm.expect(body.calendarReady).to.be.a(\"boolean\"); pm.expect(body.nextTransition).to.be.a(\"string\"); });"
-                ]
-              }
-            }
-          ],
-          "response": []
-        },
-        {
           "name": "订阅状态",
           "request": {
             "method": "GET",
@@ -1719,7 +1677,7 @@
                 "status"
               ]
             },
-            "description": "期望/已订数量、额度、推送统计、priceStatuses 分布、SSE 客户端数。重连或清缓存时 SSE reset 后接收新集合。"
+            "description": "期望/已订数量、额度、推送统计、SSE 客户端数。"
           },
           "event": [
             {
@@ -1802,7 +1760,7 @@
                 "quotes"
               ]
             },
-            "description": "富途时段有效价、sessionVolume、priceStatus 和基准。待确认时不计算涨跌。"
+            "description": "缓存里的最新报价（有效价按时段取）。"
           },
           "event": [
             {
@@ -1813,8 +1771,8 @@
                   "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
                   "const body = pm.response.json();",
                   "pm.test(\"是数组\", () => pm.expect(body).to.be.an(\"array\"));",
-                  "body.forEach(q => pm.test(`${q.instrument.symbol} 时段合法`, () => pm.expect(q.session).to.be.oneOf([\"PRE\",\"RTH\",\"AFTER\",\"OVERNIGHT\",\"CLOSED\",\"UNKNOWN\"])));",
-                  "body.filter(q => q.change != null).forEach(q => pm.test(`${q.instrument.symbol} 参考价与时段一致`, () => pm.expect(q.referenceClose).to.eql([\"PRE\",\"AFTER\",\"OVERNIGHT\"].includes(q.session) && !(q.session === \"AFTER\" && q.priceStatus === \"NO_TRADE\") ? q.rthPrice : q.lastClose)));"
+                  "body.forEach(q => pm.test(`${q.instrument.symbol} 时段合法`, () => pm.expect(q.session).to.be.oneOf([\"PRE\",\"RTH\",\"AFTER\",\"OVERNIGHT\",\"CLOSED\"])));",
+                  "body.forEach(q => pm.test(`${q.instrument.symbol} 参考价与时段一致`, () => pm.expect(q.referenceClose).to.eql([\"PRE\",\"AFTER\",\"OVERNIGHT\"].includes(q.session) ? q.rthPrice : q.lastClose)));"
                 ]
               }
             }
@@ -1846,7 +1804,7 @@
                 "{{symbol}}"
               ]
             },
-            "description": "同全部报价的单条结构，未订阅或未收到推送 → 404。"
+            "description": "未订阅或未收到推送 → 404。"
           },
           "event": [
             {
@@ -2509,7 +2467,7 @@
                 "audit"
               ]
             },
-            "description": "关键项：当天有评分、可评级 ≥ 80%、当天有估值 ≥ 90%、模拟账户复权及结算就绪。影子异常单独提示。ok=true 才算过。"
+            "description": "关键项：当天有评分、可评级 ≥ 80%、当天有估值 ≥ 90%；附已知偏差。ok=true 才算过。"
           },
           "event": [
             {
@@ -2955,7 +2913,7 @@
                 }
               ]
             },
-            "description": "止损（ATR / 支撑区 / 封顶 10%）、压力区、最早入场日、按评分日收盘估的股数。不写库。成功保存 setupFingerprint，未就绪返回 409。"
+            "description": "止损（ATR / 支撑区 / 封顶 10%）、压力区、最早入场日、按评分日收盘估的股数。不写库。不在最新评分日前 10 名 → 400。"
           },
           "event": [
             {
@@ -2963,9 +2921,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.collectionVariables.unset(\"setupFingerprint\");",
-                  "if (pm.response.code === 200) pm.collectionVariables.set(\"setupFingerprint\", pm.response.json().setupFingerprint);",
-                  "pm.test(\"200 / 400 / 409\", () => pm.expect(pm.response.code).to.be.oneOf([200, 400, 409]));"
+                  "pm.test(\"200 或 400（不在前 10）\", () => pm.expect(pm.response.code).to.be.oneOf([200, 400]));"
                 ]
               }
             }
@@ -3004,7 +2960,7 @@
                 }
               ]
             },
-            "description": "按加入时间倒序；status 取 pending_entry / open / closed / cancelled，空 = 全部。价格为评分日口径。含 setupRehabFetchedAt 和 setupFingerprint，历史可空。"
+            "description": "按加入时间倒序；status 取 pending_entry / open / closed / cancelled，空 = 全部。价格为评分日口径。"
           },
           "event": [
             {
@@ -3274,7 +3230,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/selection/sim/trades?symbol={{symbol}}&setupFingerprint={{setupFingerprint}}",
+                  "raw": "{{baseUrl}}/api/selection/sim/trades?symbol={{symbol}}",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -3288,14 +3244,10 @@
                     {
                       "key": "symbol",
                       "value": "{{symbol}}"
-                    },
-                    {
-                      "key": "setupFingerprint",
-                      "value": "{{setupFingerprint}}"
                     }
                   ]
                 },
-                "description": "先预览同一标的，缺指纹 400，指纹变化 409。只接受最新评分日合成分前 10 名；同一只同时只能一笔、最多 10 笔。点击之后的第一个开盘价入场（收盘后的作业里落账）。⚠ 会写库。"
+                "description": "只接受最新评分日合成分前 10 名；同一只同时只能一笔、最多 10 笔。点击之后的第一个开盘价入场（收盘后的作业里落账）。⚠ 会写库。"
               },
               "event": [
                 {
@@ -3391,7 +3343,7 @@
                     }
                   ]
                 },
-                "description": "把未完结的逐笔算到 through（缺省 = 最近一个已收盘落定的交易日），再补逐日权益。实际交易复权或日线缺失时整批暂停。⚠ 会写库。"
+                "description": "把未完结的逐笔算到 through（缺省 = 最近一个已收盘落定的交易日），再补逐日权益；每日作业里也会跑一次。⚠ 会写库。"
               },
               "event": [
                 {
@@ -4036,48 +3988,6 @@
           "response": []
         },
         {
-          "name": "持仓行情诊断",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Accept",
-                "value": "application/json"
-              },
-              {
-                "key": "X-Trader-Client",
-                "value": "postman"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/account/quote-diagnostics",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "account",
-                "quote-diagnostics"
-              ]
-            },
-            "description": "仅读取内存统计，accountState 为账户连接，quoteLink 为独立行情连接的状态、代次、时刻、重建额度和原始回调计数。rawCloses、tradeTimes 统计实时前收和已配对时间。quotes[] 返回逐只订阅模式、代次、尝试、首批耗时（含 firstDetailLatencyMs）、时间配对、丢弃回调及恢复状态。包含价格和前收确认、冲突、额度延后与耗时。不会订阅或续期。"
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
-                  "const body = pm.response.json();",
-                  "pm.test(\"包含双连接状态\", () => { pm.expect(body).to.have.property(\"accountState\"); pm.expect(body.quoteLink).to.have.property(\"state\"); }); pm.test(\"包含诊断统计\", () => pm.expect(body).to.have.property(\"inFlight\")); pm.test(\"逐只订阅\", () => pm.expect(body.quotes).to.be.an(\"array\"));"
-                ]
-              }
-            }
-          ],
-          "response": []
-        },
-        {
           "name": "实时账户（按需订阅）",
           "request": {
             "method": "GET",
@@ -4102,7 +4012,7 @@
                 "live"
               ]
             },
-            "description": "盈透常驻订阅的资金、盈亏、持仓与行情最新价，只读内存，全是盈透原值不做折算。第一次读发起订阅（status=WARMING，约 2 秒到齐），5 分钟没人读自动退订。money 为账户汇总（约 3 分钟一推），含 accruedInterest 应计利息（3.1.3 起）；pnl 还没有有效推送时为 null；positions[].last 为盈透行情最新价，quoteConnectionState 为行情连接状态，quoteRecovery 为可空逐只订阅诊断，字段同持仓行情诊断 quotes[]。priceStatus、priceSession、lastTradeSession 标明行情与成交时段。rawClose、closeChangedAt 为原始前收证据。referenceDate、referenceSource、referenceStatus 标明目标日、盈透行情或日线来源及核验结果。tradeEvidenceSource、priceReason 解释成交证据，referenceReason、referenceBasis、referenceCheckedAt、referenceRetryCount、referenceNextRetryAt、referenceConflictSince 解释基准及补偿。仅 referenceReady 为真才计算涨跌。网关未启用 / 未连接时 status=UNAVAILABLE。"
+            "description": "盈透常驻订阅的资金、盈亏、持仓与行情最新价，只读内存，全是盈透原值不做折算。第一次读发起订阅（status=WARMING，约 2 秒到齐），5 分钟没人读自动退订。money 为账户汇总（约 3 分钟一推），含 accruedInterest 应计利息（3.1.3 起）；pnl 还没有有效推送时为 null；positions[].last 为盈透行情最新价。网关未启用 / 未连接时 status=UNAVAILABLE。"
           },
           "event": [
             {
@@ -4351,7 +4261,7 @@
                 }
               ]
             },
-            "description": "返回 rehabReady 和 rehabFetchedAt，复权未就绪仅供试算。判据版本 sentinel-v1。date 缺省取最近收盘落定的交易日；晚于它 409，非交易日 400。返回每道门的判据原文与代入值、支撑区、出场预案、剔除的非交易日 K 线与缺失交易日。只读、不落库。"
+            "description": "判据版本 sentinel-v1。date 缺省取最近收盘落定的交易日；晚于它 409，非交易日 400。返回每道门的判据原文与代入值、支撑区、出场预案、剔除的非交易日 K 线与缺失交易日。只读、不落库。"
           },
           "event": [
             {
@@ -4562,7 +4472,7 @@
                 "audit"
               ]
             },
-            "description": "核对 simSetupEvidence、evaluationRehabReady、evaluationRehabCoverage，rehabRefreshAnomaly 提示异常。收盘巡检第五段：当天评估是否存在（美东 19:00 前缺评估只提示）、按判定日核对覆盖、账本进度及复权。summary.inScope 和 outsideScope 分列范围内外评估数，首次同步前提示近似范围。过期跳过占比、缺日与口径失败、信号与重算不一致、最近一次作业为提示项。"
+            "description": "收盘巡检第五段：当天评估是否存在（美东 19:00 前缺评估只提示）、覆盖是否完整、未平仓账本是否算到当天为关键项；过期跳过占比、缺日与口径失败、信号与重算不一致、最近一次作业为提示项。"
           },
           "event": [
             {
@@ -4725,7 +4635,7 @@
                 }
               ]
             },
-            "description": "rehabFetchedAt 为评估时的刷新时间，历史可空。支持 SKIPPED_REHAB_NOT_READY。回答「今天为什么没信号、卡在哪道门」。outcome 取 SIGNAL / NO_SIGNAL / SUPPRESSED_EDGE / SUPPRESSED_COOLDOWN / BLOCKED_BY_AI，也接受 SKIPPED_* 状态名；gate 按首个未过的门过滤（TREND / LOCATION / TRIGGER / RISK）。"
+            "description": "回答「今天为什么没信号、卡在哪道门」。outcome 取 SIGNAL / NO_SIGNAL / SUPPRESSED_EDGE / SUPPRESSED_COOLDOWN / BLOCKED_BY_AI，也接受 SKIPPED_* 状态名；gate 按首个未过的门过滤（TREND / LOCATION / TRIGGER / RISK）。"
           },
           "event": [
             {
@@ -4778,7 +4688,7 @@
                 }
               ]
             },
-            "description": "默认最近 90 天，倒序。rehabFetchedAt 记录评估使用的复权时间。"
+            "description": "默认最近 90 天，倒序。"
           },
           "event": [
             {
@@ -4881,7 +4791,7 @@
                     }
                   ]
                 },
-                "description": "未就绪逐只跳过，最近落定日保留已有判定。date 缺省取收盘落定日；过去的日期记为补跑（信号 origin=BACKFILL）；晚于收盘落定日 409、非交易日 400、有作业在跑 409。"
+                "description": "date 缺省取收盘落定日；过去的日期记为补跑（信号 origin=BACKFILL）；晚于收盘落定日 409、非交易日 400、有作业在跑 409。"
               },
               "event": [
                 {

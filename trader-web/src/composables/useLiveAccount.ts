@@ -33,7 +33,7 @@ export function useLiveAccount() {
   }
 
   function interval(): number {
-    if (session.value === 'RTH') return 1_000
+    if (session.value === 'REGULAR') return 1_000
     return live.value?.status === 'WARMING' ? 1_500 : 5_000
   }
 
