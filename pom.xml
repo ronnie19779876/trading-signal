@@ -38,7 +38,7 @@
     <properties>
         <!-- The version is changed here and only here. Development/testing always uses -SNAPSHOT; a release drops
              SNAPSHOT and gets a tag. Only release versions may be deployed to production. Rules: README, versioning section -->
-        <revision>3.5.2</revision>
+        <revision>3.5.7</revision>
 
         <java.version>21</java.version>
         <maven.compiler.release>21</maven.compiler.release>
@@ -50,9 +50,9 @@
         <!--
           IBKR TWS API: not published to Maven Central by IBKR; scripts/install-sdks.sh installs it into the local
           repository (the jar is not committed; its license forbids redistribution).
-          10.30.01 bundles protobuf generated classes (gencode 4.29.5), so the runtime needs protobuf-java 4.x (≥4.29.5).
+          10.50.02 bundles protobuf generated classes (gencode 4.29.5), so the runtime needs protobuf-java 4.x (≥4.29.5).
         -->
-        <tws-api.version>10.30.01</tws-api.version>
+        <tws-api.version>10.50.02</tws-api.version>
         <protobuf-java.version>4.32.0</protobuf-java.version>
         <!--
           The Futu SDK's protobuf generated code was produced by 3.5.1 and cannot coexist with the 4.x runtime

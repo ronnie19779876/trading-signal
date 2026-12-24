@@ -266,6 +266,26 @@ class IbkrAccountSummaryFeedTest {
     assertThat(out).isCompleted();
   }
 
+  @Test
+  void 并发等待同一批和随后读取只订阅一次() {
+    feed.subscribe();
+    var first = new CompletableFuture<AccountSummary>();
+    var second = new CompletableFuture<AccountSummary>();
+    feed.request(ACCT, first);
+    feed.request(ACCT, second);
+    assertThat(first).isNotCompleted();
+    assertThat(second).isNotCompleted();
+    pushBatchAndFlush();
+    var cached = new CompletableFuture<AccountSummary>();
+    feed.request(ACCT, cached);
+    assertThat(first).isCompleted();
+    assertThat(second).isCompletedWithValue(first.join());
+    assertThat(cached).isCompletedWithValue(first.join());
+    assertThat(wire.pending(IbkrAccountSummaryFeed.WAIT)).isZero();
+    verify(wire.client, times(1))
+        .reqAccountSummary(anyInt(), eq("All"), eq(IbkrAccounts.SUMMARY_TAGS));
+  }
+
   /** Just reconnected, no first batch yet: wait for the next batch and complete when it arrives. */
   @Test
   void 还没有数据时等下一批推送() {

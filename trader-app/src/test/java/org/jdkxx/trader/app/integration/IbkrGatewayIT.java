@@ -117,12 +117,11 @@ class IbkrGatewayIT {
       // normally with the same count
       assertThat(gateway.positions(accountId).get(20, TimeUnit.SECONDS)).hasSameSizeAs(positions);
 
-      // Two concurrent summary requests are merged into one broker request: both get the same
-      // result object
+      // The standing feed maps each waiter separately from the same immutable batch.
       CompletableFuture<AccountSummary> first = gateway.accountSummary(accountId);
       CompletableFuture<AccountSummary> second = gateway.accountSummary(accountId);
       AccountSummary s = first.get(20, TimeUnit.SECONDS);
-      assertThat(second.get(20, TimeUnit.SECONDS)).isSameAs(s);
+      assertThat(second.get(20, TimeUnit.SECONDS)).isEqualTo(s);
 
       assertThat(s.currency()).isNotBlank();
       assertThat(s.netLiquidation()).isNotNull();
@@ -157,10 +156,12 @@ class IbkrGatewayIT {
               + " 恒等式(现金+股票+应计股息=净值) "
               + identity);
 
-      // If cancelled cleanly, a sequential second request is not rejected by the gateway and is a
-      // new request
+      // A later read can reuse that batch or see a newer one.
       AccountSummary again = gateway.accountSummary(accountId).get(20, TimeUnit.SECONDS);
-      assertThat(again).isNotSameAs(s);
+      assertThat(again.receivedAt()).isAfterOrEqualTo(s.receivedAt());
+      if (again.receivedAt().equals(s.receivedAt())) {
+        assertThat(again).isEqualTo(s);
+      }
       assertThat(again.netLiquidation()).isNotNull();
 
       gateway.disconnect();

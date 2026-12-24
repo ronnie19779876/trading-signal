@@ -17,6 +17,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib/jdk.sh
+source scripts/lib/tws.sh
 require_jdk21
 MVN="$(mvn_cmd)"
 
@@ -27,13 +28,16 @@ echo "本地仓库：$LOCAL_REPO"
 
 # ---------- 1. tws-api ----------
 TWS_IN_REPO="$LOCAL_REPO/com/interactivebrokers/tws-api/$TWS_VER/tws-api-$TWS_VER.jar"
+if [[ -n "${TWS_API_JAR:-}" ]]; then
+    tws_verify "$TWS_VER" "$TWS_API_JAR"
+fi
 if [[ -f "$TWS_IN_REPO" && -z "${FORCE:-}" ]]; then
-    echo "tws-api $TWS_VER 已在本地仓库，跳过"
+    echo "检查本地仓库中的 tws-api $TWS_VER"
 else
     CACHED="sdk/tws-api/TwsApi-${TWS_VER}.jar"
     JAR="${TWS_API_JAR:-${CACHED}}"
     if [[ ! -f "$JAR" ]]; then
-        # Official file name: twsapi_macunix.1030.01.zip (10.30.01 -> 1030.01)
+        # Official file name: twsapi_macunix.1050.02.zip (10.50.02 -> 1050.02)
         MM="${TWS_VER%.*}"; PATCH="${TWS_VER##*.}"
         ZIP_NAME="twsapi_macunix.${MM//./}.${PATCH}.zip"
         URL="https://interactivebrokers.github.io/downloads/$ZIP_NAME"
@@ -43,24 +47,24 @@ else
             echo "下载失败。请从 https://interactivebrokers.github.io/ 手工下载并把 TwsApi.jar 放到 ${CACHED}" >&2
             exit 1
         }
-        # A tree left by an older zip must not supply the jar or the version file
-        rm -rf sdk/tws-api/IBJts
-        (cd sdk/tws-api && unzip -qo "$ZIP_NAME" 'IBJts/source/JavaClient/TwsApi.jar' 'IBJts/API_VersionNum.txt' 2>/dev/null || unzip -qo "$ZIP_NAME")
-        FOUND=sdk/tws-api/IBJts/source/JavaClient/TwsApi.jar
-        [[ -f "$FOUND" ]] || { echo "zip 里没找到 IBJts/source/JavaClient/TwsApi.jar" >&2; exit 1; }
-        VERSION_FILE=sdk/tws-api/IBJts/API_VersionNum.txt
-        if [[ -f "${VERSION_FILE}" ]] && grep -qF -- "${TWS_VER}" "${VERSION_FILE}"; then
-            echo "zip 内版本：$(cat "${VERSION_FILE}")"
-        else
-            echo "⚠️ zip 内版本文件没有写 ${TWS_VER}（$(cat "${VERSION_FILE}" 2>/dev/null || echo 没有版本文件)），确认下载的是不是这个版本" >&2
-        fi
-        cp "$FOUND" "${CACHED}"
-        JAR="${CACHED}"
+        WORK="$(mktemp -d)"
+        trap 'rm -rf "$WORK"' EXIT
+        unzip -p "sdk/tws-api/$ZIP_NAME" IBJts/API_VersionNum.txt > "$WORK/version"
+        [[ "$(tr -d '\r' < "$WORK/version")" == "API_Version=$TWS_VER" ]] || {
+            echo "官方包版本声明不匹配" >&2; exit 1;
+        }
+        unzip -p "sdk/tws-api/$ZIP_NAME" IBJts/source/JavaClient/TwsApi.jar > "$WORK/TwsApi.jar"
+        tws_verify "$TWS_VER" "$WORK/TwsApi.jar"
+        cp "$WORK/TwsApi.jar" "$CACHED"
+        JAR="$CACHED"
     fi
+    tws_verify "$TWS_VER" "$JAR"
     echo "安装 tws-api $TWS_VER ← $JAR"
     "$MVN" -q install:install-file -Dfile="$JAR" -DgroupId=com.interactivebrokers -DartifactId=tws-api \
         -Dversion="$TWS_VER" -Dpackaging=jar
 fi
+
+tws_verify "$TWS_VER" "$TWS_IN_REPO"
 
 # ---------- 2. futu-api-shaded ----------
 FUTU_IN_REPO="$LOCAL_REPO/org/jdkxx/trader/futu-api-shaded/$FUTU_VER/futu-api-shaded-$FUTU_VER.jar"

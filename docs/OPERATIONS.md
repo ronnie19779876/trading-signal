@@ -180,6 +180,13 @@ Telnet 运维（回复是 UTF-8，不要转码；**在 OpenD 里 `exit` 是退�
 
 ### ⑤ IB Gateway
 
+#### 3.5.7 客户端依赖验证
+
+- 使用 JDK 21 运行 `./scripts/install-sdks.sh`。在线下载核对包内版本声明，离线输入、缓存、本地仓库和应用内嵌 JAR 均按 `scripts/lib/tws.sh` 的官方摘要校验。若本地仓库已有错误副本，先核对来源，备份后只移走对应版本再运行安装脚本。不要覆盖旧版坐标。
+- 运行 `./mvnw -pl trader-app -am dependency:tree -Dincludes=com.interactivebrokers:tws-api`，网关模块的可选编译依赖和应用运行依赖均应解析为 10.50.02。执行 `./mvnw clean verify`，检查 TwsSdkTest。标准打包脚本还会核验应用内只有一份目标 SDK。
+- 开发实例只使用 DEV 隔离库，保持定时作业和自动行情订阅关闭。开发连接不启用独占账户更新推送。检查握手、账户汇总、持仓、行情、盈亏、历史日线、空闲退订和重连。协议协商值取决于网关，10.50.02 支持的上限为 226。
+- 本次只升级客户端，无数据库迁移。回滚演练使用原始 3.5.2 完整包，停止候选实例后复用同一隔离库，核对迁移校验值、连接及行情。避免在两个应用之间手工替换内嵌 JAR。
+
 官方安装源两个通道：`https://download2.interactivebrokers.com/installers/ibgateway/{stable,latest}-standalone/ibgateway-{stable,latest}-standalone-linux-x64.sh`，
 当前版本看同目录的 `version.json`（2026-10-11：stable 10.50.1f、latest 10.51.1b）。**2026-12-15 起最低 10.50.1**。在 VNC 桌面里 `sh ibgateway-…-linux-x64.sh`，装到 `~/Jts`。
 

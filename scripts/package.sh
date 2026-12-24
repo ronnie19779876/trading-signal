@@ -30,6 +30,10 @@ fi
 echo "构建后端（跳过测试；测试请单独跑 $MVN verify）..."
 "$MVN" -q clean package -DskipTests -pl trader-app -am
 
+source scripts/lib/tws.sh
+TWS_VER="$(grep -oE '<tws-api.version>[^<]+' pom.xml | sed 's/.*>//')"
+tws_verify "$TWS_VER" trader-app/target/trader-app.jar app
+
 rm -rf "$OUT"; mkdir -p "$OUT"/{bin,config,lib,logs,systemd}
 cp deploy/bin/trader.sh "$OUT/bin/"
 cp deploy/config/application.yml "$OUT/config/"

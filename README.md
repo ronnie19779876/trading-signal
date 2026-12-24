@@ -26,6 +26,8 @@
 
 ## 快速开始
 
+盈透客户端由父 POM 管理，当前坐标为 `com.interactivebrokers:tws-api:10.50.02`。安装脚本通过 Maven 安装到当前配置的本地仓库，保留旧版。离线安装可设置 `TWS_API_JAR` 指向[官方 Mac/Unix 分发包](https://interactivebrokers.github.io/downloads/twsapi_macunix.1050.02.zip)内的 `IBJts/source/JavaClient/TwsApi.jar`。安装和打包均核对 SHA-256。相同版本的其他构建可能具有不同摘要，校验失败时请先核对来源。
+
 ```bash
 # 0. 前置：JDK 21、Node 20+、能访问 Maven Central 与 npm；数据库经 SSH 隧道可达（见 OPERATIONS §1）
 # 1. 安装两个不在 Maven Central 上的 SDK 构件（盈透 TWS API、重定位后的富途 SDK）
